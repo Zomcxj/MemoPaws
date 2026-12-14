@@ -370,6 +370,39 @@ async function memoMergeCopyChecks(browser) {
   }
 }
 
+// Merge copy must use every checked memo, even when a search filter hides some
+// of them, and the button count must come from the same derived set.
+async function memoMergeCopyFilteredChecks(browser) {
+  const { context, page } = await open(browser, '备忘录');
+  try {
+    await page.evaluate(() => {
+      window.__MERGED__ = null;
+      navigator.clipboard.writeText = text => { window.__MERGED__ = text; return Promise.resolve(); };
+    });
+    const boxes = page.locator('.memo-list input[type="checkbox"]');
+    assert.ok((await boxes.count()) >= 2, 'memo list must expose merge checkboxes');
+    // One selection only: merge stays disabled.
+    await boxes.nth(0).check();
+    assert.ok(await page.getByRole('button', { name: '合并复制 (1)' }).isDisabled(), 'merge must stay disabled below two picks');
+    await boxes.nth(1).check();
+    // Narrow the visible list so only "Second Memo" matches.
+    await page.locator('.memo-search input').fill('Second');
+    await page.waitForFunction(() => document.querySelectorAll('.memo-list-item').length === 1, null, { timeout: 5000 });
+    assert.ok(await page.locator('.memo-list-item:has-text("Test Memo")').count() === 0, 'search must hide the non-matching memo');
+    // The button must still count both checked memos.
+    const mergeButton = page.getByRole('button', { name: '合并复制 (2)' });
+    assert.ok(await mergeButton.count() === 1, 'merge button must count all checked memos across filters');
+    await mergeButton.click();
+    await page.waitForTimeout(200);
+    const merged = await page.evaluate(() => window.__MERGED__);
+    assert.ok(merged && merged.includes('# Test Memo'), `filtered merge must include the hidden checked memo, got ${JSON.stringify(merged)}`);
+    assert.ok(merged.includes('# Second Memo'), `filtered merge must include the visible checked memo, got ${JSON.stringify(merged)}`);
+    console.log('  memo merge copy across search filters: ok');
+  } finally {
+    await context.close();
+  }
+}
+
 async function recognizeMemoChecks(browser) {
   const { context, page } = await open(browser, '图片识别');
   try {
@@ -437,6 +470,7 @@ async function main() {
     await speedTestChecks(browser);
     await memoChecks(browser);
     await memoMergeCopyChecks(browser);
+    await memoMergeCopyFilteredChecks(browser);
     await memoDateChecks(browser);
     await memoRevisionChecks(browser);
     await memoRevisionSameSecondChecks(browser);

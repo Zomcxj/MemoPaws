@@ -315,10 +315,12 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
   const toggleMerge = (id: number) => {
     setMergeSelected((ids) => (ids.includes(id) ? ids.filter((value) => value !== id) : [...ids, id]));
   };
+  // Merge source and button count share one derived set: every checked memo in
+  // the full list, regardless of the current search filter.
+  const mergePicked = memos.filter((memo) => mergeSelected.includes(memo.id));
   const mergeCopy = async () => {
-    const picked = visibleMemos.map((result) => result.memo).filter((memo) => mergeSelected.includes(memo.id));
-    if (picked.length < 2) return;
-    const text = picked.map((memo) => `# ${memo.title || t.untitled}\n\n${memo.content}`).join("\n\n---\n\n");
+    if (mergePicked.length < 2) return;
+    const text = mergePicked.map((memo) => `# ${memo.title || t.untitled}\n\n${memo.content}`).join("\n\n---\n\n");
     try {
       await navigator.clipboard.writeText(text);
       setMerged(true);
@@ -513,7 +515,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
             <button onClick={() => void createDraft()} disabled={saving}>{t.new}</button>
             <button onClick={() => fileInput.current?.click()} disabled={saving}>{t.import}</button>
             <button onClick={exportMemo} disabled={saving || !selected}>{t.export}</button>
-            <button onClick={() => void mergeCopy()} disabled={saving || merged || mergeSelected.length < 2}>{merged ? t.merged : t.mergeCopy(mergeSelected.length)}</button>
+            <button onClick={() => void mergeCopy()} disabled={saving || merged || mergePicked.length < 2}>{merged ? t.merged : t.mergeCopy(mergePicked.length)}</button>
             <button className="danger" onClick={() => void remove()} disabled={saving}>{t.delete}</button>
           </div>
           <input ref={fileInput} className="memo-file-input" type="file" accept=".md,.txt,text/markdown,text/plain" multiple onChange={(event) => void importMemos(event.target.files)} />

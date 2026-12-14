@@ -244,6 +244,15 @@
         } else if (command === "memo_render") {
           // Echo the requested theme so tests can observe which theme rendered.
           resolve("<p class=\"memo-render-theme\">" + String(args && args.theme) + "</p>" + MOCK_DATA.memo_render);
+        } else if (command === "memo_search") {
+          // Simple case-insensitive filter so search-filtered merge tests observe real narrowing.
+          const query = String((args && args.query) || "").trim().toLowerCase();
+          const results = query
+            ? MOCK_DATA.memo_list
+                .filter((memo) => memo.title.toLowerCase().includes(query) || memo.content.toLowerCase().includes(query))
+                .map((memo) => ({ memo, line_number: 1 }))
+            : [];
+          resolve(results);
         } else if (command in MOCK_DATA) {
           resolve(MOCK_DATA[command]);
         } else if (command === "memo_update") {
