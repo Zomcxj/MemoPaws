@@ -110,6 +110,34 @@ async function memoRevisionSameSecondChecks(browser) {
   }
 }
 
+// Restoring a history entry while the editor holds unsaved edits must ask
+// first; cancelling keeps the draft and never calls the restore command.
+async function memoRestoreDraftProtectionChecks(browser) {
+  const { context, page } = await open(browser, '备忘录');
+  try {
+    await page.locator('.memo-list-item').first().click();
+    await page.locator('.memo-editor').fill('未保存草稿');
+    await page.getByRole('button', { name: '历史版本' }).click();
+    await page.locator('.memo-history-row').first().waitFor({ timeout: 5000 });
+    const restoreCallsBefore = await page.evaluate(() => window.__MOCK_TAURI_COMMAND_CALLS__
+      .filter((call) => call.command === 'memo_revision_restore').length);
+    // Cancel the unsaved-changes confirmation: the draft must survive.
+    let asked = false;
+    page.on('dialog', async (dialog) => { asked = true; await dialog.dismiss(); });
+    await page.locator('.memo-history-row').getByRole('button', { name: '恢复' }).first().click();
+    await page.waitForTimeout(600);
+    assert.ok(asked, 'restore over unsaved edits must ask for confirmation');
+    const editorValue = await page.locator('.memo-editor').inputValue();
+    assert.equal(editorValue, '未保存草稿', 'cancelling must keep the unsaved draft');
+    const restoreCallsAfter = await page.evaluate(() => window.__MOCK_TAURI_COMMAND_CALLS__
+      .filter((call) => call.command === 'memo_revision_restore').length);
+    assert.equal(restoreCallsAfter, restoreCallsBefore, 'cancelling must not call the restore command');
+    console.log('  memo restore protects unsaved edits: ok');
+  } finally {
+    await context.close();
+  }
+}
+
 async function clipboardChecks(browser) {
   const { context, page } = await open(browser, '剪切板');
   try {
@@ -412,6 +440,7 @@ async function main() {
     await memoDateChecks(browser);
     await memoRevisionChecks(browser);
     await memoRevisionSameSecondChecks(browser);
+    await memoRestoreDraftProtectionChecks(browser);
     console.log('Interaction behaviour tests passed.');
   } finally {
     await browser.close();

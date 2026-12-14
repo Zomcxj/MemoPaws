@@ -358,6 +358,8 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
 
   const restoreRevision = async (revisionId: string) => {
     if (!selected) return;
+    // Restoring overwrites the editor: respect unsaved edits first.
+    if (!canDiscard()) return;
     setRestoring(true);
     try {
       const now = new Date().toISOString().replace("T", " ").slice(0, 19);
