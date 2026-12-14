@@ -54,6 +54,15 @@ impl CaptureOverlayState {
         self.display_index = None;
     }
 
+    /// Settles the current session and returns the generation belonging to it.
+    /// Capture the token under the same lock as the transition so a new session
+    /// cannot change the end response's identity.
+    fn settle_and_capture_generation(&mut self, outcome: &str, result: Option<CaptureResult>) -> u64 {
+        let generation = self.generation;
+        self.settle(outcome, result);
+        generation
+    }
+
     /// Clears session data without bumping the generation (abandon path).
     fn abandon(&mut self) {
         self.image = None;
@@ -452,14 +461,14 @@ pub fn capture_overlay_end(
     };
     let app = window.app_handle().clone();
     let _ = window.hide();
-    {
+    let generation = {
         let state = app.state::<Mutex<CaptureOverlayState>>();
         let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // No generation bump here: the generation marks "a session STARTED", and
         // the page polls it to arm. Bumping on end would make the poll arm a new
         // overlay for a session that is over.
-        guard.settle(&outcome, result);
-    }
+        guard.settle_and_capture_generation(&outcome, result)
+    };
     // Tell the main page the session is over (fast path; it also polls status).
     let _ = app.emit("capture-ended", {});
     if show_main {
@@ -489,15 +498,10 @@ pub fn capture_overlay_end(
             });
         });
     }
-    // The generation AFTER settling. The page passes it to
+    // The generation captured atomically while settling. The page passes it to
     // capture_overlay_finish so that a DELAYED finish (hidden-page IPC can be
     // deferred for seconds) can never settle or hide a NEWER session — that
     // race intermittently wedged the next capture ("stuck on the main window").
-    let generation = app
-        .state::<Mutex<CaptureOverlayState>>()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .generation;
     Ok(CaptureEndOutcome { restored: show_main, generation })
 }
 
@@ -616,6 +620,26 @@ mod tests {
         assert!(state.finish_is_current(session_b), "current finish must still apply");
         assert!(state.shown, "new session must stay armed after the stale finish");
         assert_eq!(state.display_index, Some(1), "new session keeps its own display");
+    }
+
+    #[test]
+    fn ending_session_returns_its_generation_not_a_later_sessions_generation() {
+        let mut state = CaptureOverlayState::default();
+        state.claim(Some(0));
+        state.arm();
+        let session_a = state.generation;
+
+        // Session A settles. Before its end response is consumed, session B starts.
+        assert_eq!(state.settle_and_capture_generation("cancel", None), session_a);
+        assert!(state.claim(Some(1)));
+        state.arm();
+        let session_b = state.generation;
+        assert_ne!(session_a, session_b);
+
+        // The end response for A must remain tagged A, so its finish cannot hide B.
+        assert!(!state.finish_is_current(session_a));
+        assert!(state.shown);
+        assert_eq!(state.display_index, Some(1));
     }
 
     #[test]
