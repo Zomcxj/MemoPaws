@@ -21,6 +21,58 @@ pub struct CaptureOverlayState {
     result_generation: u64,
 }
 
+// State transitions live here so the session rules are unit-testable without a
+// live Tauri app. Commands below stay thin wrappers over these methods.
+impl CaptureOverlayState {
+    /// Claims a fresh session for `display_index`. Returns false when a session
+    /// is already open (a second show must not race the first).
+    fn claim(&mut self, display_index: Option<usize>) -> bool {
+        if self.shown {
+            return false;
+        }
+        self.shown = true;
+        self.display_index = display_index;
+        true
+    }
+
+    /// Bumps the generation: the start signal the overlay page polls for.
+    fn arm(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Settles the finished session. A confirm also publishes the result (and
+    /// bumps result_generation so the hidden main page notices); cancel leaves
+    /// the previous result untouched. Never bumps `generation`: that value marks
+    /// "a session STARTED", so end-of-session must not arm the poll again.
+    fn settle(&mut self, outcome: &str, result: Option<CaptureResult>) {
+        if outcome == "confirm" {
+            self.result = result;
+            self.result_generation += 1;
+        }
+        self.image = None;
+        self.shown = false;
+        self.display_index = None;
+    }
+
+    /// Clears session data without bumping the generation (abandon path).
+    fn abandon(&mut self) {
+        self.image = None;
+        self.shown = false;
+        self.display_index = None;
+    }
+
+    /// A finish carrying an older generation refers to a session that already
+    /// ended; it must touch nothing.
+    fn finish_is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+
+    /// The 8s watchdog may only recover the session that armed it.
+    fn should_recover(&self, session_generation: u64) -> bool {
+        self.image.is_some() && self.generation == session_generation
+    }
+}
+
 /// A confirmed capture handed back to the (hidden) main window. Transported via
 /// Rust state + polling for the same reason: events to hidden pages cannot be
 /// trusted. The IMAGE is never serialized into an event/argument — it travels
@@ -141,13 +193,11 @@ pub async fn capture_overlay_show(
         let state = app.state::<Mutex<CaptureOverlayState>>();
         {
             let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.shown {
-                return Err("capture overlay is already open".into());
-            }
             // Claim the session before any window work: a second show must not
             // race this one.
-            guard.shown = true;
-            guard.display_index = display.as_ref().and_then(|rect| rect.index);
+            if !guard.claim(display.as_ref().and_then(|rect| rect.index)) {
+                return Err("capture overlay is already open".into());
+            }
         }
         let overlay = match ensure_window(&app) {
             Ok(overlay) => overlay,
@@ -183,7 +233,7 @@ pub async fn capture_overlay_show(
         }
         {
             let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.generation += 1;
+            guard.arm();
         }
         let _ = app.emit_to("capture-overlay", "capture-image", {});
         Ok(())
@@ -222,9 +272,7 @@ pub fn capture_overlay_abandon(window: tauri::WebviewWindow) -> Result<(), Strin
     }
     let state = app.state::<Mutex<CaptureOverlayState>>();
     let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.image = None;
-    guard.shown = false;
-    guard.display_index = None;
+    guard.abandon();
     Ok(())
 }
 
@@ -255,7 +303,7 @@ pub async fn capture_overlay_begin(
             }
             guard.image = Some(png);
             guard.display_index = display.as_ref().and_then(|rect| rect.index);
-            guard.generation += 1;
+            guard.arm();
         }
         // The 8s fallback must only cancel ITS OWN session: a normal end()
         // also clears shown and bumps the generation, so without the generation
@@ -306,12 +354,10 @@ pub async fn capture_overlay_begin(
             let state = app_for_fallback.state::<Mutex<CaptureOverlayState>>();
             let should_recover = {
                 let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let should = guard.image.is_some() && guard.generation == session_generation;
+                let should = guard.should_recover(session_generation);
                 if should {
-                    guard.image = None;
-                    guard.shown = false;
-                    guard.display_index = None;
-                    guard.generation += 1;
+                    guard.abandon();
+                    guard.arm();
                 }
                 should
             };
@@ -409,16 +455,10 @@ pub fn capture_overlay_end(
     {
         let state = app.state::<Mutex<CaptureOverlayState>>();
         let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if outcome == "confirm" {
-            guard.result = result;
-            guard.result_generation += 1;
-        }
-        guard.image = None;
-        guard.shown = false;
-        guard.display_index = None;
         // No generation bump here: the generation marks "a session STARTED", and
         // the page polls it to arm. Bumping on end would make the poll arm a new
         // overlay for a session that is over.
+        guard.settle(&outcome, result);
     }
     // Tell the main page the session is over (fast path; it also polls status).
     let _ = app.emit("capture-ended", {});
@@ -483,7 +523,7 @@ pub fn capture_overlay_finish(
     {
         let state = window.app_handle().state::<Mutex<CaptureOverlayState>>();
         let guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.generation != generation {
+        if !guard.finish_is_current(generation) {
             return Ok(());
         }
     }
@@ -548,4 +588,105 @@ pub fn capture_session_result_image(
         .map(|result| result.image.clone())
         .ok_or_else(|| "no confirmed capture result".to_string())?;
     Ok(tauri::ipc::Response::new(image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn confirmed(image: Vec<u8>) -> CaptureResult {
+        CaptureResult { image, ocr_text: String::new(), translation: String::new() }
+    }
+
+    #[test]
+    fn finish_from_finished_session_does_not_touch_the_next_session() {
+        let mut state = CaptureOverlayState::default();
+        // Session A starts (gen 1), ends normally (gen stays 1: end is not a start signal).
+        assert!(state.claim(Some(0)));
+        state.arm();
+        let session_a = state.generation;
+        state.settle("cancel", None);
+        // Session B starts immediately after the cancel.
+        assert!(state.claim(Some(1)));
+        state.arm();
+        let session_b = state.generation;
+        assert_ne!(session_a, session_b, "each session must get a distinct generation");
+        // A's delayed finish arrives while B is live: it must be ignored.
+        assert!(!state.finish_is_current(session_a), "old finish must not settle the new session");
+        assert!(state.finish_is_current(session_b), "current finish must still apply");
+        assert!(state.shown, "new session must stay armed after the stale finish");
+        assert_eq!(state.display_index, Some(1), "new session keeps its own display");
+    }
+
+    #[test]
+    fn abandon_then_reopen_starts_a_new_generation_on_the_chosen_display() {
+        let mut state = CaptureOverlayState::default();
+        state.claim(Some(0));
+        state.arm();
+        let first = state.generation;
+        state.abandon();
+        assert!(!state.shown);
+        assert_eq!(state.display_index, None);
+        // Reopen right away on a different monitor.
+        assert!(state.claim(Some(2)));
+        state.arm();
+        assert_eq!(state.generation, first + 1, "reopen must arm exactly one new generation");
+        assert_eq!(state.display_index, Some(2), "reopened session must grab the chosen display");
+    }
+
+    #[test]
+    fn watchdog_only_recovers_the_session_that_armed_it() {
+        let mut state = CaptureOverlayState::default();
+        state.image = Some(vec![1, 2, 3]);
+        state.arm();
+        let first = state.generation;
+        // A second session starts (e.g. the first was cancelled and reopened).
+        state.settle("cancel", None);
+        state.image = Some(vec![4, 5, 6]);
+        state.arm();
+        let second = state.generation;
+        assert!(!state.should_recover(first), "watchdog from the old session must not cancel the new one");
+        assert!(state.should_recover(second), "watchdog must recover its own stuck session");
+        // Once settled, even the matching watchdog must not fire.
+        state.settle("cancel", None);
+        assert!(!state.should_recover(second));
+    }
+
+    #[test]
+    fn confirm_publishes_the_result_once_and_cancel_keeps_the_previous_one() {
+        let mut state = CaptureOverlayState::default();
+        state.settle("confirm", Some(confirmed(vec![9])));
+        assert_eq!(state.result_generation, 1);
+        assert_eq!(state.result.as_ref().unwrap().image, vec![9]);
+        // Cancel must not erase or republish the confirmed result.
+        state.settle("cancel", None);
+        assert_eq!(state.result_generation, 1, "cancel must not bump result_generation");
+        assert_eq!(state.result.as_ref().unwrap().image, vec![9]);
+        // A second confirm publishes again.
+        state.settle("confirm", Some(confirmed(vec![7])));
+        assert_eq!(state.result_generation, 2);
+        assert_eq!(state.result.as_ref().unwrap().image, vec![7]);
+    }
+
+    #[test]
+    fn claim_rejects_a_second_open_while_a_session_is_shown() {
+        let mut state = CaptureOverlayState::default();
+        assert!(state.claim(Some(0)));
+        assert!(!state.claim(Some(1)), "a second show must not steal a live session");
+        assert_eq!(state.display_index, Some(0), "the live session keeps its display");
+        state.settle("cancel", None);
+        assert!(state.claim(Some(1)), "after settling, a new session may claim");
+    }
+
+    #[test]
+    fn end_of_session_never_arms_the_generation() {
+        let mut state = CaptureOverlayState::default();
+        state.claim(Some(0));
+        state.arm();
+        let armed = state.generation;
+        state.settle("confirm", Some(confirmed(vec![1])));
+        assert_eq!(state.generation, armed, "settle must not bump the start generation");
+        state.abandon();
+        assert_eq!(state.generation, armed, "abandon must not bump the start generation either");
+    }
 }
