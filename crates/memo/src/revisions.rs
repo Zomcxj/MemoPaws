@@ -10,8 +10,38 @@ use crate::storage::MemoError;
 /// the store without bounds.
 pub const REVISIONS_MAX: usize = 10;
 
+/// Atomic counter backing unique revision IDs within this process. A second of
+/// wall-clock time is not unique enough (two snapshots in the same second must
+/// stay individually addressable), so combine nanosecond precision with a
+/// per-process sequence that covers the (rare) same-nanos case.
+static ID_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_revision_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let sequence = ID_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("rev-{nanos:x}-{sequence}")
+}
+
+/// Deterministic stable ID for legacy revisions (stored before the `id` field
+/// existed). Derived from memo id, the stored time string, the entry's original
+/// index and the content, so re-reading never changes the value or the order.
+fn legacy_revision_id(memo_id: i64, time: &str, index: usize, content: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    memo_id.hash(&mut hasher);
+    time.hash(&mut hasher);
+    index.hash(&mut hasher);
+    content.hash(&mut hasher);
+    format!("legacy-{:016x}", hasher.finish())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
+    #[serde(default)]
+    pub id: String,
     pub time: String,
     pub content: String,
 }
@@ -29,8 +59,41 @@ pub fn list_revisions(memo_dir: &Path, id: i64) -> Result<Vec<Revision>, MemoErr
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    serde_json::from_str(&text)
-        .map_err(|_| MemoError::InvalidData(format!("corrupt revision store for memo {id}")))
+    // Migration: legacy stores have no `id`. Assign a deterministic stable ID so
+    // every read yields the same value (no re-keying churn) and same-timestamp
+    // entries keep distinct identities. Entries that already carry an `id` are
+    // kept as-is; migration is deterministic and only rewrites when something changed.
+    #[derive(Deserialize)]
+    struct RawRevision {
+        #[serde(default)]
+        id: String,
+        time: String,
+        content: String,
+    }
+    let raw: Vec<RawRevision> = serde_json::from_str(&text)
+        .map_err(|_| MemoError::InvalidData(format!("corrupt revision store for memo {id}")))?;
+    let mut revisions: Vec<Revision> = Vec::with_capacity(raw.len());
+    let mut migrated = false;
+    for (index, entry) in raw.iter().enumerate() {
+        if entry.id.is_empty() {
+            revisions.push(Revision {
+                id: legacy_revision_id(id, &entry.time, index, &entry.content),
+                time: entry.time.clone(),
+                content: entry.content.clone(),
+            });
+            migrated = true;
+        } else {
+            revisions.push(Revision {
+                id: entry.id.clone(),
+                time: entry.time.clone(),
+                content: entry.content.clone(),
+            });
+        }
+    }
+    if migrated {
+        write_revisions(memo_dir, id, &revisions)?;
+    }
+    Ok(revisions)
 }
 
 pub fn snapshot_revision(memo_dir: &Path, id: i64, previous_content: &str, time: &str) -> Result<(), MemoError> {
@@ -39,17 +102,24 @@ pub fn snapshot_revision(memo_dir: &Path, id: i64, previous_content: &str, time:
     if revisions.first().map(|revision| revision.content.as_str()) == Some(previous_content) {
         return Ok(());
     }
-    revisions.insert(0, Revision { time: time.to_string(), content: previous_content.to_string() });
+    revisions.insert(
+        0,
+        Revision {
+            id: next_revision_id(),
+            time: time.to_string(),
+            content: previous_content.to_string(),
+        },
+    );
     revisions.truncate(REVISIONS_MAX);
     write_revisions(memo_dir, id, &revisions)
 }
 
-pub fn delete_revision(memo_dir: &Path, id: i64, time: &str) -> Result<(), MemoError> {
+pub fn delete_revision(memo_dir: &Path, id: i64, revision_id: &str) -> Result<(), MemoError> {
     let mut revisions = list_revisions(memo_dir, id)?;
     let before = revisions.len();
-    revisions.retain(|revision| revision.time != time);
+    revisions.retain(|revision| revision.id != revision_id);
     if revisions.len() == before {
-        return Err(MemoError::InvalidData(format!("revision {time} not found")));
+        return Err(MemoError::InvalidData(format!("revision {revision_id} not found")));
     }
     write_revisions(memo_dir, id, &revisions)
 }
@@ -105,7 +175,8 @@ mod tests {
         let dir = TempDir::new("delete");
         snapshot_revision(&dir.0, 3, "older", "t1").unwrap();
         snapshot_revision(&dir.0, 3, "newer", "t2").unwrap();
-        delete_revision(&dir.0, 3, "t1").unwrap();
+        let first = list_revisions(&dir.0, 3).unwrap();
+        delete_revision(&dir.0, 3, &first[1].id).unwrap();
         let revisions = list_revisions(&dir.0, 3).unwrap();
         assert_eq!(revisions.len(), 1);
         assert_eq!(revisions[0].content, "newer");
@@ -120,6 +191,20 @@ mod tests {
         let revisions = list_revisions(&dir.0, 2).unwrap();
         assert_eq!(revisions.len(), 1);
         assert_eq!(revisions[0].time, "t1");
+    }
+
+    #[test]
+    fn same_timestamp_revisions_remain_individually_addressable() {
+        let dir = TempDir::new("same-time");
+        snapshot_revision(&dir.0, 3, "first", "2026-12-14 10:00:00").unwrap();
+        snapshot_revision(&dir.0, 3, "second", "2026-12-14 10:00:00").unwrap();
+        let revisions = list_revisions(&dir.0, 3).unwrap();
+        assert_eq!(revisions.len(), 2);
+        assert_ne!(revisions[0].id, revisions[1].id);
+        delete_revision(&dir.0, 3, &revisions[0].id).unwrap();
+        let remaining = list_revisions(&dir.0, 3).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].content, "first");
     }
 
     #[test]

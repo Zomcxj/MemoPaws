@@ -48,13 +48,13 @@ pub fn memo_revision_list(id: i64) -> Result<Vec<revisions::Revision>, String> {
 }
 
 #[tauri::command]
-pub fn memo_revision_restore(id: i64, time: String, now: String) -> Result<Memo, String> {
+pub fn memo_revision_restore(id: i64, revision_id: String, now: String) -> Result<Memo, String> {
     let dir = memo_dir()?;
     let revisions = revisions::list_revisions(&dir, id).map_err(|error| error.to_string())?;
     let revision = revisions
         .iter()
-        .find(|revision| revision.time == time)
-        .ok_or_else(|| format!("revision {time} not found"))?;
+        .find(|revision| revision.id == revision_id)
+        .ok_or_else(|| format!("revision {revision_id} not found"))?;
     let mut memo = storage::read_memo(&dir, id).map_err(|error| error.to_string())?;
     memo.content = revision.content.clone();
     memo.modified = now;
@@ -63,8 +63,8 @@ pub fn memo_revision_restore(id: i64, time: String, now: String) -> Result<Memo,
 }
 
 #[tauri::command]
-pub fn memo_revision_delete(id: i64, time: String) -> Result<(), String> {
-    revisions::delete_revision(&memo_dir()?, id, &time).map_err(|error| error.to_string())
+pub fn memo_revision_delete(id: i64, revision_id: String) -> Result<(), String> {
+    revisions::delete_revision(&memo_dir()?, id, &revision_id).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

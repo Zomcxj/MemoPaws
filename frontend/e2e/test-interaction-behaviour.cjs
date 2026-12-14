@@ -16,10 +16,11 @@ const path = require('node:path');
 const BASE_URL = process.env.MEMOPAWS_E2E_BASE_URL || 'http://localhost:1420';
 const MOCK_SCRIPT = fs.readFileSync(path.join(__dirname, 'mock-tauri.js'), 'utf-8');
 
-async function open(browser, nav) {
+async function open(browser, nav, extraInit) {
   const context = await browser.newContext({ viewport: { width: 1460, height: 960 } });
   const page = await context.newPage();
   await page.addInitScript(MOCK_SCRIPT);
+  if (extraInit) await page.addInitScript(extraInit);
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForLoadState('networkidle');
   await page.locator(`.sidebar-item:has-text("${nav}")`).click();
@@ -77,6 +78,33 @@ async function memoRevisionChecks(browser) {
     await page.waitForFunction(() => document.querySelector('.memo-history')?.textContent.includes('暂无历史版本'), null, { timeout: 5000 });
     assert.ok(await page.locator('.memo-history-row').count() === 0, 'deleted revision must leave no rows');
     console.log('  memo revision restore: ok');
+  } finally {
+    await context.close();
+  }
+}
+
+// Two revisions saved in the same second must stay individually addressable:
+// restoring or deleting one must never touch the other.
+async function memoRevisionSameSecondChecks(browser) {
+  const seed = [
+    { id: 'rev-a', time: '2026-12-14 10:00:00', content: '同秒版本 A' },
+    { id: 'rev-b', time: '2026-12-14 10:00:00', content: '同秒版本 B' },
+  ];
+  const { context, page } = await open(browser, '备忘录', `window.__MOCK_TAURI_SET_MEMO_REVISIONS__(${JSON.stringify(seed)});`);
+  try {
+    await page.locator('.memo-list-item').first().click();
+    await page.getByRole('button', { name: '历史版本' }).click();
+    await page.locator('.memo-history-row').first().waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('.memo-history-row').count(), 2, 'same-timestamp revisions must both be listed');
+    // Restore the second (B) revision: the editor must show B, not A.
+    await page.locator('.memo-history-row').nth(1).getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => document.querySelector('.memo-editor')?.value === '同秒版本 B', null, { timeout: 5000 });
+    // Delete the first (A) row: B must survive.
+    await page.locator('.memo-history-row').nth(0).getByRole('button', { name: '删除' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.memo-history-row').length === 1, null, { timeout: 5000 });
+    const remaining = await page.locator('.memo-history-row .memo-history-preview').first().textContent();
+    assert.ok(remaining.includes('同秒版本 B'), `deleting A must keep B, got ${JSON.stringify(remaining)}`);
+    console.log('  memo revision same-second identity: ok');
   } finally {
     await context.close();
   }
@@ -383,6 +411,7 @@ async function main() {
     await memoMergeCopyChecks(browser);
     await memoDateChecks(browser);
     await memoRevisionChecks(browser);
+    await memoRevisionSameSecondChecks(browser);
     console.log('Interaction behaviour tests passed.');
   } finally {
     await browser.close();

@@ -22,6 +22,7 @@ interface SearchResult {
 }
 
 interface Revision {
+  id: string;
   time: string;
   content: string;
 }
@@ -355,12 +356,12 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
     }
   };
 
-  const restoreRevision = async (time: string) => {
+  const restoreRevision = async (revisionId: string) => {
     if (!selected) return;
     setRestoring(true);
     try {
       const now = new Date().toISOString().replace("T", " ").slice(0, 19);
-      const saved = await invoke<Memo>("memo_revision_restore", { id: selected.id, time, now });
+      const saved = await invoke<Memo>("memo_revision_restore", { id: selected.id, revisionId, now });
       setSelected(saved);
       setDirty(false);
       setRestored(true);
@@ -376,11 +377,11 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
     }
   };
 
-  const deleteRevision = async (time: string) => {
+  const deleteRevision = async (revisionId: string) => {
     if (!selected) return;
     setRestoring(true);
     try {
-      await invoke("memo_revision_delete", { id: selected.id, time });
+      await invoke("memo_revision_delete", { id: selected.id, revisionId });
       setRevisions(await invoke<Revision[]>("memo_revision_list", { id: selected.id }));
     } catch (reason) {
       setError(errorText(reason));
@@ -599,11 +600,11 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
               <div className="memo-history" role="list">
                 {revisions.length === 0 && <div className="memo-history-empty">{t.noRevisions}</div>}
                 {revisions.map((revision) => (
-                  <div className="memo-history-row" key={revision.time} role="listitem">
+                  <div className="memo-history-row" key={revision.id} role="listitem">
                     <span className="memo-history-time">{revision.time}</span>
                     <span className="memo-history-preview">{revision.content.split("\n")[0] || t.untitled}</span>
-                    <button onClick={() => void restoreRevision(revision.time)} disabled={restoring || saving}>{t.restore}</button>
-                    <button onClick={() => void deleteRevision(revision.time)} disabled={restoring || saving}>{t.delete}</button>
+                    <button onClick={() => void restoreRevision(revision.id)} disabled={restoring || saving}>{t.restore}</button>
+                    <button onClick={() => void deleteRevision(revision.id)} disabled={restoring || saving}>{t.delete}</button>
                   </div>
                 ))}
               </div>

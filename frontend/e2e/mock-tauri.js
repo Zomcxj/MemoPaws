@@ -38,7 +38,7 @@
   // Memo save test hook: fail the next memo_create call once.
   let memoFailOnce = false;
   // Mutable revision store so the delete flow can empty the list.
-  let memoRevisions = [{ time: "2026-10-31 10:00:00", content: "旧版本内容（恢复用）" }];
+  let memoRevisions = [{ id: "rev-seed", time: "2026-10-31 10:00:00", content: "旧版本内容（恢复用）" }];
 
   // Pin-session state machine: the same rules as Rust `pinned_images::Pins` (visibility before the
   // first pin, session mutex, the three finish outcomes cancel/confirm/pin, restore only when the last pin dies).
@@ -408,11 +408,13 @@
         } else if (command === "memo_revision_list") {
           resolve(memoRevisions);
         } else if (command === "memo_revision_delete") {
-          const time = args && args.time;
-          memoRevisions = memoRevisions.filter((revision) => revision.time !== time);
+          const revisionId = args && args.revisionId;
+          memoRevisions = memoRevisions.filter((revision) => revision.id !== revisionId);
           resolve(null);
         } else if (command === "memo_revision_restore") {
-          const restored = { id: (args && args.id) || 1, time: (args && args.now) || "", created: (args && args.now) || "", modified: (args && args.now) || "", title: "Test Memo", content: "旧版本内容（恢复用）", tags: [] };
+          const revisionId = args && args.revisionId;
+          const revision = memoRevisions.find((entry) => entry.id === revisionId);
+          const restored = { id: (args && args.id) || 1, time: (args && args.now) || "", created: (args && args.now) || "", modified: (args && args.now) || "", title: "Test Memo", content: revision ? revision.content : "", tags: [] };
           // loadMemos re-reads the list right after: keep the static list in
           // sync or the restored content is reverted by the refresh.
           const entry = MOCK_DATA.memo_list.find((memo) => memo.id === restored.id);
@@ -558,6 +560,8 @@
   window.__MOCK_TAURI_FAIL_THUMB_ONCE__ = function (id) { thumbFailOnce = id; };
   // Makes the next memo_create call reject exactly once (save failure path).
   window.__MOCK_TAURI_FAIL_MEMO_ONCE__ = function () { memoFailOnce = true; };
+  // Replaces the revision fixture before page scripts run (same-timestamp identity tests).
+  window.__MOCK_TAURI_SET_MEMO_REVISIONS__ = function (items) { memoRevisions = Array.isArray(items) ? items.slice() : []; };
 
   // Also set __TAURI__ for older compatibility
   window.__TAURI__ = {
