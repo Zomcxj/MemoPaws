@@ -35,3 +35,28 @@ jobs:
 
       - name: Static frontend contracts
         run: node frontend/e2e/test-static-contracts.cjs
+
+      - name: Install Playwright Chromium
+        run: npm --prefix frontend exec -- playwright install chromium
+
+      - name: Interaction behaviour tests
+        shell: bash
+        run: |
+          npm --prefix frontend run dev &
+          for i in $(seq 1 90); do
+            if curl -s -o /dev/null http://localhost:1420; then break; fi
+            sleep 1
+          done
+          node frontend/e2e/test-interaction-behaviour.cjs
+
+      - name: Capture overlay browser tests
+        shell: bash
+        run: |
+          if ! curl -s -o /dev/null http://localhost:1420; then
+            npm --prefix frontend run dev &
+            for i in $(seq 1 90); do
+              if curl -s -o /dev/null http://localhost:1420; then break; fi
+              sleep 1
+            done
+          fi
+          node frontend/e2e/test-capture-overlay.cjs

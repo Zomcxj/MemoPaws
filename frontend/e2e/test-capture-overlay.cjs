@@ -21,6 +21,20 @@ const path = require("path");
 const BASE_URL = process.env.MEMOPAWS_BASE_URL || "http://localhost:1420";
 const MOCK_SCRIPT = fs.readFileSync(path.join(__dirname, "mock-tauri.js"), "utf-8");
 
+// Sample PNG for upload flows. `screenshots/` is gitignored, so a fresh clone or
+// CI only has the tracked comparison images; prefer the local capture when the
+// screenshot pipeline produced one.
+function samplePng() {
+  const candidates = [
+    path.join(__dirname, "screenshots", "01-recognize.png"),
+    path.join(__dirname, "screenshots", "compare", "python", "01-recognize.png"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return fs.readFileSync(candidate);
+  }
+  throw new Error("no sample PNG fixture found (expected screenshots/01-recognize.png or the tracked compare image)");
+}
+
 // A real, fully opaque PNG generated in the page, served for get_pinned_image so
 // PinPage renders an <img> the transparency checks can inspect. image_crop is
 // already answered with a decodable PNG by mock-tauri.js.
@@ -318,7 +332,7 @@ async function captureOverlayFlow(browser) {
 // WebView2, so a save that only triggers a browser download is a regression.
 async function nativeSaveFlow(browser) {
   await withPage(browser, [MOCK_SCRIPT], async (page) => {
-    const sample = fs.readFileSync(path.join(__dirname, "screenshots", "01-recognize.png"));
+    const sample = samplePng();
     const downloads = [];
     page.on("download", () => { downloads.push(Date.now()); });
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
@@ -1041,7 +1055,7 @@ async function offlineOcrMainFlow(browser) {
   }
 
   // Import an image → AI recognize + translate to create stale results → clear the call log.
-  const sample = fs.readFileSync(path.join(__dirname, "screenshots", "01-recognize.png"));
+  const sample = samplePng();
   await page.locator(".recognize-toolbar input[type=\"file\"]").setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: sample });
   await page.locator(".image-canvas img").waitFor({ timeout: 5000 });
   const ocrControls = page.locator(".ocr-controls");
