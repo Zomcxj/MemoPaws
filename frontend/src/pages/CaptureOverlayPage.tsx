@@ -192,6 +192,10 @@ export function CaptureOverlayPage() {
     const blob = new Blob([marked.slice()], { type: "image/png" });
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
   };
+  const copyAndExit = async (marked: Uint8Array) => {
+    await copyImage(marked);
+    await endSession("cancel", null);
+  };
   const saveImage = async (marked: Uint8Array) => {
     await invoke<string | null>("save_image_as", { image: Array.from(marked) });
   };
@@ -224,8 +228,9 @@ export function CaptureOverlayPage() {
     onLocalLanguageChange={setLocalLanguage}
     onPinImage={pinImage}
     onCopyImage={copyImage}
+    onCopyExit={copyAndExit}
     onSaveImage={saveImage}
-    labels={{ recognize: t.ocr, translate: t.translate, copyImage: t.copyImage, saveImage: t.save, confirm: language === "zh" ? "确认" : "Confirm", cancel: t.close, copied: t.copied, colorHint: language === "zh" ? "按 C 复制 HEX" : "Press C to copy HEX", resize: language === "zh" ? "调整结果窗口大小" : "Resize result window", toolMove: t.toolMove, toolArrow: t.toolArrow, toolRectangle: t.toolRectangle, toolPen: t.toolPen, toolText: t.toolText, toolMosaic: t.mosaic, strokeColor: t.strokeColor, strokeWidth: t.strokeWidth, undo: t.undo, redo: t.redo, textCommit: t.textCommit, textCancel: t.textCancel, localOcr: t.localOcr, localOcrLanguage: t.localOcrLanguage, qr: t.qr, qrEmpty: t.qrEmpty }}
+    labels={{ recognize: t.ocr, translate: t.translate, copyImage: t.copyImage, copyExit: language === "zh" ? "复制并退出" : "Copy and close", saveImage: t.save, confirm: language === "zh" ? "确认" : "Confirm", cancel: t.close, copied: t.copied, colorHint: language === "zh" ? "按 C 复制 HEX" : "Press C to copy HEX", resize: language === "zh" ? "调整结果窗口大小" : "Resize result window", toolMove: t.toolMove, toolArrow: t.toolArrow, toolRectangle: t.toolRectangle, toolPen: t.toolPen, toolText: t.toolText, toolMosaic: t.mosaic, strokeColor: t.strokeColor, strokeWidth: t.strokeWidth, undo: t.undo, redo: t.redo, textCommit: t.textCommit, textCancel: t.textCancel, localOcr: t.localOcr, localOcrLanguage: t.localOcrLanguage, qr: t.qr, qrEmpty: t.qrEmpty }}
     />
   </div>;
 }

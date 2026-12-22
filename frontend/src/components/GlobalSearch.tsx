@@ -15,6 +15,7 @@ interface Props {
   language: Lang;
   onClose: () => void;
   onNavigate: (page: "recognize" | "memo" | "keys" | "clipboard" | "settings") => void;
+  onOpenMemo: (id: number) => void;
 }
 
 const labels = {
@@ -22,7 +23,7 @@ const labels = {
   en: { title: "Global Search", placeholder: "Search clipboard and notes", loading: "Searching...", empty: "No matching content", error: "Search failed. Try again.", clipboard: "Clipboard", memo: "Notes" },
 };
 
-export default function GlobalSearch({ language, onClose, onNavigate }: Props) {
+export default function GlobalSearch({ language, onClose, onNavigate, onOpenMemo }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const requestRef = useRef(0);
   const [query, setQuery] = useState("");
@@ -43,6 +44,7 @@ export default function GlobalSearch({ language, onClose, onNavigate }: Props) {
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
+      requestRef.current += 1;
       setResults([]);
       setLoading(false);
       setError(false);
@@ -71,8 +73,8 @@ export default function GlobalSearch({ language, onClose, onNavigate }: Props) {
   }, [query]);
 
   const selectResult = (result: SearchResult) => {
-    onClose();
-    onNavigate(result.source === "clipboard" ? "clipboard" : "recognize");
+    if (result.source === "memo") onOpenMemo(result.id);
+    else { onNavigate("clipboard"); onClose(); }
   };
 
   return (

@@ -235,6 +235,7 @@ async function captureOverlayFlow(browser) {
   const page = await context.newPage();
   await page.addInitScript(MOCK_SCRIPT);
   await page.goto(BASE_URL, { waitUntil: "networkidle" });
+  await page.locator('.sidebar').getByRole('button', { name: '图片识别', exact: true }).click();
 
   // Main-window capture dance: register the session, hide the window, take the
   // screenshot, and hand the PNG to the standalone overlay window. The old
@@ -336,6 +337,7 @@ async function nativeSaveFlow(browser) {
     const downloads = [];
     page.on("download", () => { downloads.push(Date.now()); });
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
+    await page.locator('.sidebar').getByRole('button', { name: '图片识别', exact: true }).click();
     await page.locator(".recognize-toolbar input[type=\"file\"]").setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: sample });
     await page.locator(".image-canvas img").waitFor();
     const saveCalls = () => page.evaluate(() => window.__MOCK_TAURI_COMMAND_CALLS__.filter((call) => call.command === "save_image_as"));
@@ -1043,6 +1045,7 @@ async function offlineOcrMainFlow(browser) {
   const page = await context.newPage();
   await page.addInitScript(MOCK_SCRIPT);
   await page.goto(BASE_URL, { waitUntil: "networkidle" });
+  await page.locator('.sidebar').getByRole('button', { name: '图片识别', exact: true }).click();
 
   const languageSelect = page.getByRole("combobox", { name: "离线 OCR 语言" });
   await languageSelect.waitFor({ timeout: 5000 });
@@ -1113,6 +1116,7 @@ async function offlineOcrMainFlow(browser) {
   // No installed languages: after reload there is no select, the button is disabled, guidance appears, and no calls happen.
   await page.evaluate(() => window.__MOCK_TAURI_SET_LOCAL_OCR_LANGUAGES_MODE__("nolangs"));
   await page.reload({ waitUntil: "networkidle" });
+  await page.locator('.sidebar').getByRole('button', { name: '图片识别', exact: true }).click();
   if ((await page.getByRole("combobox", { name: "离线 OCR 语言" }).count()) !== 0) throw new Error("language select must be hidden when no language is installed");
   await page.getByText("未检测到已安装的离线 OCR 语言").waitFor({ timeout: 5000 });
   const offlineButton = page.locator(".ocr-controls").nth(0).getByRole("button", { name: "离线 OCR" });
@@ -1122,6 +1126,7 @@ async function offlineOcrMainFlow(browser) {
   // en labels: after switching the language, button/select labels follow.
   await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("set_language", { language: "en" }));
   await page.reload({ waitUntil: "networkidle" });
+  await page.locator('.sidebar').getByRole('button', { name: 'Recognition', exact: true }).click();
   await page.getByRole("button", { name: "Offline OCR" }).waitFor({ timeout: 5000 });
   await page.getByRole("combobox", { name: "Offline OCR language" }).waitFor({ timeout: 5000 });
   await context.close();
@@ -1178,7 +1183,50 @@ async function qrOverlayFlow(browser) {
   }
 }
 
+async function copyExitFlow(browser) {
+  for (const resultLayout of [false, true]) {
+    const { context, page } = await openOverlayPage(browser);
+    try {
+      await drag(page, { x: 100, y: 100 }, { x: 420, y: 320 });
+      if (resultLayout) {
+        await page.getByRole('button', { name: '离线 OCR', exact: true }).click();
+        await page.locator('.capture-result-window').waitFor();
+      }
+      await page.evaluate(() => {
+        window.__COPY_PNG__ = null;
+        navigator.clipboard.write = () => Promise.reject(new Error('Copy rejected test'));
+      });
+      const action = page.getByRole('button', { name: '复制并退出', exact: true });
+      await action.click();
+      await page.getByText('Copy rejected test', { exact: true }).waitFor();
+      if (await page.locator('.capture-overlay:visible').count() !== 1) throw new Error('failed copy hid the overlay');
+      if (await page.locator('.capture-overlay-rect').count() !== 1) throw new Error('failed copy lost selection');
+      const endings = () => page.evaluate(() => window.__MOCK_TAURI_COMMAND_CALLS__.filter(c => c.command === 'capture_overlay_end').length);
+      if (await endings() !== 0) throw new Error('copy failure ended session');
+      await page.evaluate(() => {
+        navigator.clipboard.write = async items => {
+          const blob = await items[0].getType('image/png');
+          const image = await createImageBitmap(blob);
+          window.__COPY_PNG__ = { width: image.width, height: image.height };
+          image.close();
+          await new Promise((resolve, reject) => { window.__SETTLE_COPY__ = { resolve, reject }; });
+        };
+      });
+      await action.click();
+      await page.waitForFunction(() => !!window.__SETTLE_COPY__);
+      if (await endings() !== 0) throw new Error('session ended before clipboard success');
+      const png = await page.evaluate(() => window.__COPY_PNG__);
+      if (png.width !== 320 || png.height !== 220) throw new Error(`copy did not receive composed selection PNG: ${JSON.stringify(png)}`);
+      await page.evaluate(() => window.__SETTLE_COPY__.resolve());
+      await waitForDetach(page);
+      await page.waitForFunction(() => window.__MOCK_TAURI_COMMAND_CALLS__.some(c => c.command === 'capture_overlay_finish'));
+      if (await endings() !== 1) throw new Error('successful copy did not end exactly once');
+    } finally { await context.close(); }
+  }
+}
+
 const FLOWS = [
+  ["copy-and-exit success and failure in both toolbar layouts", copyExitFlow],
   ["capture overlay selection flow", captureOverlayFlow],
   ["annotation model history and pixel math", annotationModelFlow],
   ["annotation renderer composes export pixels", annotationRenderFlow],

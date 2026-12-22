@@ -1,5 +1,6 @@
 import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { notifyWorkspaceChanged } from "../workspace";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import type { Lang } from "../i18n/lang";
@@ -150,6 +151,7 @@ export function RecognizePage({ language = "zh" }: { language?: Lang }) {
       const now = new Date().toISOString().replace("T", " ").slice(0, 19);
       const memo: MemoDraft = { id: Date.now(), time: now, created: now, modified: now, title, content: text, tags: [] };
       await invoke<MemoDraft>("memo_create", { memo });
+      notifyWorkspaceChanged();
       setSaved(true);
       window.setTimeout(() => setSaved(false), 1500);
     } catch (reason) {

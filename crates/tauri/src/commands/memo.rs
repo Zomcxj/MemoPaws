@@ -7,7 +7,7 @@ use memopaws_memo::{migrate, revisions, search, storage};
 
 
 
-fn memo_dir() -> Result<std::path::PathBuf, String> {
+pub(super) fn memo_dir() -> Result<std::path::PathBuf, String> {
     storage::resolve_memo_dir(None).map_err(|error| error.to_string())
 }
 
@@ -25,6 +25,27 @@ pub fn memo_list() -> Result<Vec<Memo>, String> {
     let dir = memo_dir()?;
     migrate_legacy(&dir)?;
     storage::list_memos(&dir).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn memo_workspace_list(include_archived: bool) -> Result<Vec<serde_json::Value>, String> {
+    let dir = memo_dir()?;
+    migrate_legacy(&dir)?;
+    let flags = storage::workspace_flags_snapshot(&dir).map_err(|error| error.to_string())?;
+    Ok(storage::list_memos(&dir).map_err(|error| error.to_string())?.into_iter().filter_map(|memo| {
+        let (pinned, archived) = flags.get(&memo.id).copied().unwrap_or((false, false));
+        (include_archived || !archived).then(|| serde_json::json!({"memo":memo,"pinned":pinned,"archived":archived}))
+    }).collect())
+}
+
+#[tauri::command]
+pub fn memo_set_workspace_flag(id: i64, flag: String, value: bool) -> Result<(), String> {
+    storage::set_workspace_flag(&memo_dir()?, id, &flag, value).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn memo_batch_update_tags(ids: Vec<i64>, add: Vec<String>, remove: Vec<String>) -> Result<storage::BatchTagResult, String> {
+    storage::batch_update_tags(&memo_dir()?, &ids, &add, &remove).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

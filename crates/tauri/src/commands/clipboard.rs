@@ -138,15 +138,25 @@ pub fn global_search(
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let mut results = Vec::new();
-    let clipboard = lock_recover!(clipboard);
-    for item in clipboard.items() {
-        let text = item.text.clone().unwrap_or_else(|| "[image]".into());
-        if text.to_lowercase().contains(&query) {
-            results.push(serde_json::json!({ "source": "clipboard", "id": item.id, "title": "Clipboard", "text": text, "time": item.time }));
-        }
+    let clipboard_text = {
+        let clipboard = lock_recover!(clipboard);
+        clipboard.items().iter()
+            .filter(|item| item.content_type == "text")
+            .map(|item| (item.id, item.text.clone().unwrap_or_default(), item.time.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut results = clipboard_text.into_iter()
+        .filter(|(_, text, _)| text.to_lowercase().contains(&query))
+        .map(|(id, text, time)| serde_json::json!({ "source": "clipboard", "id": id, "title": "Clipboard", "text": text, "time": time }))
+        .collect::<Vec<_>>();
+    let dir = super::memo::memo_dir()?;
+    let flags = memopaws_memo::storage::workspace_flags_snapshot(&dir).map_err(|error| error.to_string())?;
+    let mut visible = Vec::new();
+    for memo in memo_list()? {
+        let archived = flags.get(&memo.id).map(|(_, archived)| *archived).unwrap_or(false);
+        if !archived { visible.push(memo); }
     }
-    results.extend(memo_global_search_results(&query, &memo_list()?));
+    results.extend(memo_global_search_results(&query, &visible));
     Ok(results)
 }
 

@@ -71,6 +71,7 @@ html[data-glass="on"] .memo-page,
 html[data-glass="on"] .keys-page,
 html[data-glass="on"] .recognize-page,
 html[data-glass="on"] .clipboard-page,
+html[data-glass="on"] .workbench,
 html[data-glass="on"] .settings-page {
   background: transparent;
 }

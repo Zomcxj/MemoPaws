@@ -8,16 +8,20 @@ import { MemoPage } from "./pages/MemoPage";
 import { KeysPage } from "./pages/KeysPage";
 import { ClipboardPage } from "./pages/ClipboardPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { WorkbenchPage } from "./pages/WorkbenchPage";
 import GlobalSearch from "./components/GlobalSearch";
+import { type NoteNavigationRequest } from "./workspace";
 import "./App.css";
 
-type Page = "recognize" | "memo" | "keys" | "clipboard" | "settings";
+type Page = "workbench" | "recognize" | "memo" | "keys" | "clipboard" | "settings";
 
 export default function App() {
-  const [currentPage, setCurrentPage] = useState<Page>("recognize");
+  const [currentPage, setCurrentPage] = useState<Page>("workbench");
   const [memoDirty, setMemoDirty] = useState(false);
   const [language, setLanguage] = useState<Lang>("zh");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [noteRequest, setNoteRequest] = useState<NoteNavigationRequest | null>(null);
+  const requestKey = useRef(0);
   const { theme, resolvedTheme, setTheme } = useTheme();
 
   // Liquid-glass toggle: independent of dark/light/auto, layered on top of the existing theme.
@@ -59,13 +63,24 @@ export default function App() {
   const navigate = (page: Page) => {
     if (page === currentPage) return;
     if (currentPage === "memo" && memoDirty && !window.confirm(language === "en" ? "Memo has unsaved changes. Leave anyway?" : "备忘录有未保存修改，确定离开吗？")) return;
-    if (currentPage === "memo") setMemoDirty(false);
     setCurrentPage(page);
+    if (page !== "memo") setNoteRequest(null);
+  };
+
+  const requestNote = (id?: number, create = false) => {
+    setNoteRequest({ key: ++requestKey.current, id, create });
+  };
+  const noteNavigationResult = (key: number, accepted: boolean) => {
+    if (key !== requestKey.current) return;
+    setNoteRequest(null);
+    if (accepted) { setCurrentPage("memo"); setSearchOpen(false); }
   };
 
   const navigateRef = useRef<(page: Page) => void>(() => {});
+  const newNoteRef = useRef<() => void>(() => {});
   useEffect(() => {
     navigateRef.current = navigate;
+    newNoteRef.current = () => requestNote(undefined, true);
   });
 
   useEffect(() => {
@@ -79,7 +94,7 @@ export default function App() {
           window.dispatchEvent(new CustomEvent("memopaws-capture"));
           break;
         case "new_memo":
-          navigateRef.current("memo");
+          newNoteRef.current();
           break;
         case "global_search":
           setSearchOpen(true);
@@ -125,8 +140,9 @@ export default function App() {
   // All pages stay mounted (hidden) so in-flight work — a running recognition,
   // clipboard thumbnail loads, an unsaved memo draft — survives page switches.
   const pages: Array<[Page, ReactNode]> = [
+    ["workbench", <WorkbenchPage key="workbench" language={language} active={currentPage === "workbench"} onNavigate={navigate} onNewMemo={() => requestNote(undefined, true)} onOpenMemo={requestNote} />],
     ["recognize", <RecognizePage key="recognize" language={language} />],
-    ["memo", <MemoPage key="memo" language={language} onDirtyChange={setMemoDirty} renderTheme={resolvedTheme} />],
+    ["memo", <MemoPage key="memo" language={language} onDirtyChange={setMemoDirty} renderTheme={resolvedTheme} navigationRequest={noteRequest} onNavigationResult={noteNavigationResult} />],
     ["keys", <KeysPage key="keys" language={language} />],
     ["clipboard", <ClipboardPage key="clipboard" language={language} />],
     ["settings", <SettingsPage key="settings" theme={theme} onThemeChange={setTheme} onLanguageChange={changeLanguage} onUpdateFound={setLatestVersion} glass={glass} onGlassChange={setGlass} />],
@@ -147,7 +163,7 @@ export default function App() {
           ))}
         </main>
       </div>
-      {searchOpen && <GlobalSearch language={language} onClose={() => setSearchOpen(false)} onNavigate={navigate} />}
+      {searchOpen && <GlobalSearch language={language} onClose={() => setSearchOpen(false)} onNavigate={navigate} onOpenMemo={requestNote} />}
     </div>
   );
 }

@@ -10,8 +10,9 @@ const BASE_URL = process.env.MEMOPAWS_E2E_BASE_URL || 'http://localhost:1420';
 const SCREENSHOTS_DIR = path.join(__dirname, 'screenshots');
 const MOCK_SCRIPT = fs.readFileSync(path.join(__dirname, 'mock-tauri.js'), 'utf-8');
 
-const NAV_LABELS = ['识别', '备忘录', '密钥', '剪切板', '设置'];
+const NAV_LABELS = ['工作台', '识别', '备忘录', '密钥', '剪切板', '设置'];
 const NAV_SELECTORS = {
+  '工作台': '.workbench',
   '识别': '.recognize-page',
   '备忘录': '.memo-page',
   '密钥': '.keys-page',
@@ -47,7 +48,7 @@ async function runTests() {
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(1000);
 
-  await assertCanonicalPage(page, NAV_SELECTORS['识别']);
+  await assertCanonicalPage(page, NAV_SELECTORS['工作台']);
 
   // Test 1: Click through all nav items
   console.log('\n--- Test 1: Navigation clicks ---');

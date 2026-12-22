@@ -12,6 +12,7 @@ export interface CaptureLabels {
   recognize: string;
   translate: string;
   copyImage: string;
+  copyExit: string;
   saveImage: string;
   confirm: string;
   cancel: string;
@@ -56,6 +57,7 @@ interface Props {
   onLocalLanguageChange?: (tag: string) => void;
   onPinImage?: (image: Uint8Array, cornerRadius: number) => Promise<void> | void;
   onCopyImage?: (image: Uint8Array) => Promise<void> | void;
+  onCopyExit?: (image: Uint8Array) => Promise<void> | void;
   onSaveImage?: (image: Uint8Array) => Promise<void> | void;
   // Visually hides the overlay (visibility:hidden) while keeping it mounted — restoreCaptureWindow
   // uses this so the app UI becomes the last composited frame before the window hides.
@@ -77,6 +79,7 @@ const DEFAULT_LABELS: CaptureLabels = {
   recognize: "Recognize",
   translate: "Translate",
   copyImage: "Copy image",
+  copyExit: "Copy and close",
   saveImage: "Save",
   confirm: "Confirm",
   cancel: "Cancel",
@@ -130,6 +133,7 @@ export function CaptureOverlay({
   onLocalLanguageChange,
   onPinImage,
   onCopyImage,
+  onCopyExit,
   onSaveImage,
   visualHidden,
   labels,
@@ -780,6 +784,7 @@ export function CaptureOverlay({
             {onLocalRecognize && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.localOcr} onClick={() => void runLocalRecognize()} disabled={busy || !localLanguages?.length}>{text.localOcr}</button>}{onQr && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.qr} onClick={() => void runQr()} disabled={busy}>{text.qr}</button>}
             {localLanguagePicker}
             {onCopyImage && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.copyImage} onClick={act(onCopyImage)} disabled={busy}>{text.copyImage}</button>}
+            {onCopyExit && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.copyExit} onClick={act(async (image) => { await onCopyExit(image); })} disabled={busy}>{text.copyExit}</button>}
             {onSaveImage && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.saveImage} onClick={act(onSaveImage)} disabled={busy}>{text.saveImage}</button>}
              {onPinImage && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label="Pin image" onClick={act(onPinImage)} disabled={busy}>钉图</button>}
             <button className="capture-overlay-action is-primary" type="button" aria-label={text.confirm} onClick={() => void confirmSelection()} disabled={busy}>✓</button>
@@ -815,6 +820,7 @@ export function CaptureOverlay({
             {onLocalRecognize && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.localOcr} onClick={() => void runLocalRecognize()} disabled={busy || !localLanguages?.length}>{text.localOcr}</button>}{onQr && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.qr} onClick={() => void runQr()} disabled={busy}>{text.qr}</button>}
             {localLanguagePicker}
             {onCopyImage && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.copyImage} onClick={act(onCopyImage)} disabled={busy}>{text.copyImage}</button>}
+            {onCopyExit && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.copyExit} onClick={act(async (image) => { await onCopyExit(image); })} disabled={busy}>{text.copyExit}</button>}
             {onSaveImage && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label={text.saveImage} onClick={act(onSaveImage)} disabled={busy}>{text.saveImage}</button>}
              {onPinImage && <button className="capture-overlay-action capture-overlay-action--label" type="button" aria-label="Pin image" onClick={act(onPinImage)} disabled={busy}>钉图</button>}
             <button className="capture-overlay-action is-primary" type="button" aria-label={text.confirm} onClick={() => void confirmSelection()} disabled={busy}>✓</button>

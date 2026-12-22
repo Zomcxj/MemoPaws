@@ -2,7 +2,7 @@
   height: 100%;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(220px, 300px) 1fr;
+  grid-template-columns: 160px minmax(220px, 300px) 1fr;
   gap: var(--space-8);
   overflow: hidden;
   padding: var(--space-8) var(--space-12) var(--space-12);
@@ -27,6 +27,55 @@
   gap: var(--space-6);
 }
 
+.memo-categories { display:flex; flex-direction:column; gap:var(--space-6); padding:var(--space-8); border:1px solid var(--border-subtle); border-radius:var(--radius-12); background:var(--bg-panel); }
+.memo-categories button { padding:var(--space-8); border:0; border-radius:var(--radius-6); background:transparent; color:var(--text-secondary); text-align:left; cursor:pointer; }
+.memo-categories button.active,.memo-categories button:hover { background:var(--bg-active); color:var(--text-primary); }
+
+.memo-library-tools { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-4); }
+.memo-library-tools input { grid-column: 1 / -1; }
+.memo-library-tools input, .memo-library-tools select { min-width: 0; width: 100%; box-sizing: border-box; }
+.memo-library-tools input {
+  height: 30px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  color-scheme: light;
+}
+.memo-library-tools input::placeholder { color: var(--text-muted); }
+.memo-library-tools button {
+  min-width: 0;
+  min-height: 32px;
+  padding: var(--space-4) var(--space-6);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--bg-neutral-button);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-11);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.memo-library-tools button:hover:not(:disabled) { border-color: var(--border); background: var(--bg-active); }
+.memo-library-tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.memo-library-tools button:disabled { opacity: .45; cursor: not-allowed; }
+
+:root[data-theme="dark"] .memo-library-tools input { color-scheme: dark; }
+.memo-categories select {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-6);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  color-scheme: light;
+}
+:root[data-theme="dark"] .memo-categories select { color-scheme: dark; }
+
 .memo-rail-header {
   padding: 0;
 }
@@ -42,19 +91,32 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-5);
-  height: 28px;
+  min-width: 0;
+  min-height: 34px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-8);
   background: var(--bg-neutral-button);
-  color: var(--text-secondary);
+  color: var(--text-primary);
   cursor: pointer;
   font-size: var(--font-size-13);
-  padding: var(--space-4) var(--space-12);
+  padding: var(--space-4) var(--space-6);
+  font: inherit;
+  font-size: var(--font-size-11);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
+.memo-rail-buttons button:first-child { border-color: var(--accent); background: var(--accent); color: var(--accent-contrast); }
+.memo-rail-buttons button:first-child:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
+.memo-rail-buttons button:not(:first-child):hover:not(:disabled) { border-color: var(--border); background: var(--bg-active); }
+.memo-rail-buttons button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.memo-rail-buttons button:disabled { opacity: .45; cursor: not-allowed; }
+
 .memo-rail-buttons .danger {
-  color: var(--text-secondary);
+  border-color: color-mix(in srgb, var(--error) 38%, var(--border-subtle));
+  color: var(--error);
 }
+.memo-rail-buttons .danger:hover:not(:disabled) { border-color: var(--error); background: color-mix(in srgb, var(--error) 10%, var(--bg-panel)); }
 
 .memo-file-input {
   display: none;
@@ -296,7 +358,10 @@
   color: var(--text-primary);
   padding: 0 var(--space-6);
   font-size: var(--font-size-11);
+  font-family: inherit;
+  color-scheme: light;
 }
+:root[data-theme="dark"] .memo-tags { color-scheme: dark; }
 
 .memo-editor-head > span {
   color: var(--text-muted);
@@ -449,6 +514,7 @@ textarea:focus-visible {
   .memo-rail {
     max-height: 38vh;
   }
+  .memo-categories { flex-direction:row; }
   .memo-workspace {
     min-height: 62vh;
   }

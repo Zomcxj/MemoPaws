@@ -160,11 +160,92 @@ pub fn list_memos(memo_dir: &Path) -> Result<Vec<Memo>> {
     Ok(memos)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct WorkspaceMetadata {
+    #[serde(default)]
+    pinned: HashSet<i64>,
+    #[serde(default)]
+    archived: HashSet<i64>,
+}
+
+#[derive(Debug, Default, Eq, PartialEq, serde::Serialize)]
+pub struct BatchTagResult { pub updated: usize, pub failed: Vec<(i64, String)> }
+
+static WORKSPACE_METADATA_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static MEMO_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn workspace_metadata_path(memo_dir: &Path) -> PathBuf { memo_dir.join(".workspace.json") }
+
+fn read_workspace_metadata(memo_dir: &Path) -> Result<WorkspaceMetadata> {
+    let path = workspace_metadata_path(memo_dir);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| MemoError::InvalidData(format!("workspace metadata is corrupt: {error}"))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(WorkspaceMetadata::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_workspace_metadata(memo_dir: &Path, metadata: &WorkspaceMetadata) -> Result<()> {
+    let path = workspace_metadata_path(memo_dir);
+    let bytes = serde_json::to_vec_pretty(metadata).map_err(|error| MemoError::InvalidData(error.to_string()))?;
+    let text = String::from_utf8(bytes).map_err(|error| MemoError::InvalidData(error.to_string()))?;
+    atomic_write_replace(&path, &text)
+}
+
+pub fn workspace_flags(memo_dir: &Path, id: i64) -> Result<(bool, bool)> {
+    let _guard = WORKSPACE_METADATA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let metadata = read_workspace_metadata(memo_dir)?;
+    Ok((metadata.pinned.contains(&id), metadata.archived.contains(&id)))
+}
+
+pub fn workspace_flags_snapshot(memo_dir: &Path) -> Result<std::collections::HashMap<i64, (bool, bool)>> {
+    let _guard = WORKSPACE_METADATA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let metadata = read_workspace_metadata(memo_dir)?;
+    let mut snapshot = std::collections::HashMap::new();
+    for id in metadata.pinned.iter().chain(metadata.archived.iter()) {
+        snapshot.insert(*id, (metadata.pinned.contains(id), metadata.archived.contains(id)));
+    }
+    Ok(snapshot)
+}
+
+pub fn set_workspace_flag(memo_dir: &Path, id: i64, flag: &str, value: bool) -> Result<()> {
+    if !matches!(flag, "pinned" | "archived") { return Err(MemoError::InvalidData("unknown workspace flag".into())); }
+    let _memo_guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    read_memo(memo_dir, id)?;
+    let _workspace_guard = WORKSPACE_METADATA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut metadata = read_workspace_metadata(memo_dir)?;
+    let values = if flag == "pinned" { &mut metadata.pinned } else { &mut metadata.archived };
+    if value { values.insert(id); } else { values.remove(&id); }
+    write_workspace_metadata(memo_dir, &metadata)
+}
+
+pub fn batch_update_tags(memo_dir: &Path, ids: &[i64], add: &[String], remove: &[String]) -> Result<BatchTagResult> {
+    let _guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut result = BatchTagResult::default();
+    let mut seen = HashSet::new();
+    for id in ids {
+        if !seen.insert(*id) { continue; }
+        match read_memo(memo_dir, *id).and_then(|mut memo| {
+            memo.tags.retain(|tag| !remove.contains(tag));
+            for tag in add {
+                let tag = tag.trim().replace([',', '\r', '\n'], " ");
+                if !tag.is_empty() && !memo.tags.contains(&tag) { memo.tags.push(tag); }
+            }
+            update_memo_unlocked(memo_dir, memo).map(|_| ())
+        }) {
+            Ok(()) => result.updated += 1,
+            Err(error) => result.failed.push((*id, error.to_string())),
+        }
+    }
+    Ok(result)
+}
+
 pub fn read_memo(memo_dir: &Path, id: i64) -> Result<Memo> {
     list_memos(memo_dir)?.into_iter().find(|memo| memo.id == id).ok_or(MemoError::NotFound(id))
 }
 
 pub fn create_memo(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
+    let _guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     fs::create_dir_all(memo_dir)?;
     if list_memos(memo_dir)?.iter().any(|existing| existing.id == memo.id) {
         return Err(MemoError::Conflict(format!("memo {} already exists", memo.id)));
@@ -175,7 +256,12 @@ pub fn create_memo(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
     Ok(memo)
 }
 
-pub fn update_memo(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
+pub fn update_memo(memo_dir: &Path, memo: Memo) -> Result<Memo> {
+    let _guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    update_memo_unlocked(memo_dir, memo)
+}
+
+fn update_memo_unlocked(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
     let existing = read_memo(memo_dir, memo.id)?;
     let filename = existing.file.ok_or_else(|| MemoError::InvalidData("memo filename missing".into()))?;
     let path = safe_memo_path(memo_dir, &filename)?;
@@ -190,9 +276,23 @@ pub fn update_memo(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
 }
 
 pub fn delete_memo(memo_dir: &Path, id: i64) -> Result<()> {
+    let _memo_guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let memo = read_memo(memo_dir, id)?;
     let filename = memo.file.ok_or_else(|| MemoError::InvalidData("memo filename missing".into()))?;
-    fs::remove_file(safe_memo_path(memo_dir, &filename)?)?;
+    let _workspace_guard = WORKSPACE_METADATA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let metadata = read_workspace_metadata(memo_dir)?;
+    let mut cleaned = metadata.clone();
+    cleaned.pinned.remove(&id);
+    cleaned.archived.remove(&id);
+    if cleaned != metadata {
+        write_workspace_metadata(memo_dir, &cleaned)?;
+    }
+    if let Err(error) = fs::remove_file(safe_memo_path(memo_dir, &filename)?) {
+        if cleaned != metadata {
+            let _ = write_workspace_metadata(memo_dir, &metadata);
+        }
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -351,6 +451,100 @@ mod tests {
         same.modified = "t2".into();
         update_memo(&root, same).unwrap();
         assert_eq!(crate::revisions::list_revisions(&root, 9).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_metadata_defaults_and_batch_tags_use_latest_saved_content() {
+        let root = std::env::temp_dir().join(format!("memopaws-workspace-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let memo = create_memo(&root, Memo { id: 41, title: "Note".into(), content: "latest body".into(), ..Memo::default() }).unwrap();
+        assert_eq!(workspace_flags(&root, 41).unwrap(), (false, false));
+        set_workspace_flag(&root, 41, "pinned", true).unwrap();
+        let mut newer = memo.clone(); newer.content = "saved latest body".into(); update_memo(&root, newer).unwrap();
+        let result = batch_update_tags(&root, &[41, 999, 41], &["work".into()], &[]).unwrap();
+        assert_eq!(result.updated, 1);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed[0].0, 999);
+        assert_eq!(read_memo(&root, 41).unwrap().content, "saved latest body");
+        assert_eq!(read_memo(&root, 41).unwrap().tags, vec!["work"]);
+        set_workspace_flag(&root, 41, "archived", true).unwrap();
+        assert_eq!(workspace_flags(&root, 41).unwrap(), (true, true));
+        assert_eq!(read_memo(&root, 41).unwrap().id, memo.id);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_memo_removes_its_workspace_metadata() {
+        let root = std::env::temp_dir().join(format!(
+            "memopaws-workspace-delete-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        create_memo(&root, Memo { id: 41, title: "Note".into(), ..Memo::default() }).unwrap();
+        set_workspace_flag(&root, 41, "pinned", true).unwrap();
+        set_workspace_flag(&root, 41, "archived", true).unwrap();
+        delete_memo(&root, 41).unwrap();
+
+        assert_eq!(workspace_flags(&root, 41).unwrap(), (false, false));
+        assert!(!serde_json::from_slice::<serde_json::Value>(&fs::read(workspace_metadata_path(&root)).unwrap())
+            .unwrap()["pinned"].as_array().unwrap().iter().any(|id| id == 41));
+        assert!(!serde_json::from_slice::<serde_json::Value>(&fs::read(workspace_metadata_path(&root)).unwrap())
+            .unwrap()["archived"].as_array().unwrap().iter().any(|id| id == 41));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn setting_workspace_flag_for_missing_memo_does_not_change_metadata() {
+        let root = std::env::temp_dir().join(format!(
+            "memopaws-workspace-missing-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        create_memo(&root, Memo { id: 41, title: "Note".into(), ..Memo::default() }).unwrap();
+        set_workspace_flag(&root, 41, "pinned", true).unwrap();
+        let before = fs::read(workspace_metadata_path(&root)).unwrap();
+
+        assert!(set_workspace_flag(&root, 999, "archived", true).is_err());
+        assert_eq!(fs::read(workspace_metadata_path(&root)).unwrap(), before);
+        assert_eq!(workspace_flags_snapshot(&root).unwrap().get(&999), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_workspace_metadata_is_not_overwritten() {
+        let root = std::env::temp_dir().join(format!("memopaws-workspace-corrupt-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let path = workspace_metadata_path(&root);
+        fs::write(&path, b"not-json").unwrap();
+        assert!(set_workspace_flag(&root, 7, "pinned", true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not-json");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_workspace_writers_preserve_each_others_flags() {
+        let root = std::env::temp_dir().join(format!("memopaws-workspace-concurrent-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        for id in 0..8 {
+            create_memo(&root, Memo { id, title: format!("Note {id}"), ..Memo::default() }).unwrap();
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8).map(|id| {
+            let root = root.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                set_workspace_flag(&root, id, "pinned", true).unwrap();
+                set_workspace_flag(&root, id, "archived", true).unwrap();
+            })
+        }).collect();
+        for thread in threads { thread.join().unwrap(); }
+        for id in 0..8 { assert_eq!(workspace_flags(&root, id).unwrap(), (true, true)); }
+        set_workspace_flag(&root, 0, "archived", false).unwrap();
+        assert_eq!(workspace_flags(&root, 0).unwrap(), (true, false));
+        fs::write(workspace_metadata_path(&root), r#"{"pinned":[0]}"#).unwrap();
+        assert_eq!(workspace_flags(&root, 0).unwrap(), (true, false));
         fs::remove_dir_all(root).unwrap();
     }
 }

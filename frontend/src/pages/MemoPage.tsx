@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { MemoCategories } from "../components/MemoCategories";
 import type { Lang } from "../i18n/lang";
 import type { Theme } from "../hooks/useTheme";
+import { notifyWorkspaceChanged, type NoteNavigationRequest } from "../workspace";
 import "./MemoPage.css";
 
 interface Memo {
@@ -14,6 +16,8 @@ interface Memo {
   content: string;
   tags: string[];
   _file?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 interface SearchResult {
@@ -82,6 +86,8 @@ const copy = {
     syncTodo: "暂未实现",
     copyCode: "复制代码",
     copied: "已复制",
+    allCategory: "全部笔记", pinnedCategory: "固定", archivedCategory: "归档",
+    pin: "固定", unpin: "取消固定", archive: "归档", restoreArchive: "恢复归档", archived: "查看归档", addTags: "批量加标签", removeTags: "批量移除标签", tagPrompt: "输入标签",
   },
   en: {
     page: "Memos",
@@ -130,6 +136,8 @@ const copy = {
     syncTodo: "Not implemented yet",
     copyCode: "Copy code",
     copied: "Copied",
+    allCategory: "All notes", pinnedCategory: "Pinned", archivedCategory: "Archived",
+    pin: "Pin", unpin: "Unpin", archive: "Archive", restoreArchive: "Restore", archived: "Show archived", addTags: "Add tags", removeTags: "Remove tags", tagPrompt: "Enter tags",
   },
 } as const;
 
@@ -153,9 +161,11 @@ interface MemoPageProps {
   language?: Lang;
   onDirtyChange?: (dirty: boolean) => void;
   renderTheme: Theme;
+  navigationRequest?: NoteNavigationRequest | null;
+  onNavigationResult?: (key: number, accepted: boolean) => void;
 }
 
-export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPageProps) {
+export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigationRequest, onNavigationResult }: MemoPageProps) {
   const t = copy[language];
   const [memos, setMemos] = useState<Memo[]>([]);
   const [selected, setSelected] = useState<Memo | null>(null);
@@ -176,16 +186,45 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [filterTag, setFilterTag] = useState("");
+  const [category, setCategory] = useState("all");
+  const [batchTag, setBatchTag] = useState("");
+  const dirtyRef = useRef(false);
+  const showArchivedRef = useRef(showArchived);
+  const queryRef = useRef(query);
+  const knownMemoIds = useRef(new Set<number>());
+  const editorSession = useRef({ id: selected?.id ?? null, generation: 0 });
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  dirtyRef.current = dirty;
+  showArchivedRef.current = showArchived;
+  queryRef.current = query;
+  const navigationToken = useRef(0);
+  const loadToken = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchToken = useRef(0);
   const renderToken = useRef(0);
   const previewCache = useRef(new Map<string, string>());
   const copyFeedbackTimer = useRef<number | null>(null);
 
+  // A returning write may refresh the list, but only its original editor session.
+  const isCurrentSession = (session: typeof editorSession.current) =>
+    editorSession.current.id === session.id && editorSession.current.generation === session.generation;
+  const replaceEditor = (memo: Memo | null) => {
+    editorSession.current = { id: memo?.id ?? null, generation: editorSession.current.generation + 1 };
+    selectedRef.current = memo;
+    setSelected(memo);
+  };
+  const syncMemoList = (memo: Memo) => {
+    setMemos((current) => [memo, ...current.filter((item) => item.id !== memo.id)].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified)));
+  };
+
   const runSearch = async (value: string) => {
     const token = ++searchToken.current;
     setSearchError("");
     if (!value.trim()) {
+      searchToken.current += 1;
       setSearchResults(null);
       setSearching(false);
       return;
@@ -193,8 +232,18 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
     setSearchResults([]);
     setSearching(true);
     try {
-      const results = await invoke<SearchResult[]>("memo_search", { query: value });
-      if (token === searchToken.current) setSearchResults(results);
+      const [results, flags] = await Promise.all([
+        invoke<SearchResult[]>("memo_search", { query: value }),
+        invoke<Array<{memo: Memo; pinned: boolean; archived: boolean}>>("memo_workspace_list", { includeArchived: true }),
+      ]);
+      if (token === searchToken.current) {
+        const byId = new Map(flags.map((entry) => [entry.memo.id, entry]));
+        setSearchResults(results.flatMap((result) => {
+          const entry = byId.get(result.memo.id);
+          if (!entry) return [];
+          return [{ ...result, memo: { ...result.memo, pinned: entry.pinned, archived: entry.archived } }];
+        }));
+      }
     } catch (reason) {
       if (token === searchToken.current) setSearchError(errorText(reason));
     } finally {
@@ -202,22 +251,58 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
     }
   };
 
-  const loadMemos = async (preferredId?: number) => {
+  const loadMemos = async (preferredId?: number, includeArchived = showArchivedRef.current, expectedSession = editorSession.current) => {
+    const token = ++loadToken.current;
     setLoading(true);
     setError("");
     try {
-      const values = await invoke<Memo[]>("memo_list");
-      setMemos(values);
-      setSelected((current) => values.find((memo) => memo.id === (preferredId ?? current?.id)) ?? values[0] ?? null);
-      if (query.trim()) await runSearch(query);
+      const values = await invoke<Array<{memo: Memo; pinned: boolean; archived: boolean}>>("memo_workspace_list", { includeArchived });
+      if (token !== loadToken.current) return;
+      const memosWithFlags = values.map(({memo, pinned, archived}) => ({...memo, pinned, archived})).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified));
+      for (const memo of memosWithFlags) knownMemoIds.current.add(memo.id);
+      setMemos(memosWithFlags);
+      if (isCurrentSession(expectedSession) && !(dirtyRef.current && !preferredId)) {
+        const next = memosWithFlags.find((memo) => memo.id === (preferredId ?? editorSession.current.id)) ?? memosWithFlags.find((memo) => !memo.archived) ?? null;
+        if (next?.id !== editorSession.current.id) replaceEditor(next);
+        else { selectedRef.current = next; setSelected(next); }
+      }
+      if (queryRef.current.trim()) await runSearch(queryRef.current);
     } catch (reason) {
-      setError(errorText(reason));
+      if (token === loadToken.current) setError(errorText(reason));
     } finally {
-      setLoading(false);
+      if (token === loadToken.current) setLoading(false);
     }
   };
 
-  useEffect(() => { void loadMemos(); }, []);
+  useEffect(() => {
+    void loadMemos();
+    const refresh = () => { void loadMemos(); };
+    window.addEventListener("memopaws-workspace-refresh", refresh);
+    return () => { loadToken.current += 1; window.removeEventListener("memopaws-workspace-refresh", refresh); };
+  }, []);
+  useEffect(() => {
+    if (!navigationRequest) return;
+    const { key, id, create } = navigationRequest;
+    const token = ++navigationToken.current;
+    if (dirtyRef.current && !window.confirm(t.unsaved)) { onNavigationResult?.(key, false); return; }
+    void Promise.all([
+        create ? invoke<Memo>("memo_create", { memo: emptyDraft(t.newTitle) }) : invoke<Memo>("memo_get", { id }),
+        invoke<Array<{memo: Memo; pinned: boolean; archived: boolean}>>("memo_workspace_list", { includeArchived: true }),
+      ]).then(([memo, entries]) => {
+        if (token !== navigationToken.current) return;
+        loadToken.current += 1;
+        const flags = entries.find((entry) => entry.memo.id === memo.id);
+        const opened = { ...memo, pinned: flags?.pinned ?? false, archived: flags?.archived ?? false };
+        knownMemoIds.current.add(memo.id);
+        replaceEditor(opened);
+        syncMemoList(opened);
+        setDirty(false); dirtyRef.current = false; setRevisions(null); setLoading(false);
+        setShowArchived(flags?.archived ?? false); setCategory(flags?.archived ? "archived" : "all"); setFilterTag(""); setQuery(""); setSearchResults(null); searchToken.current += 1;
+        onNavigationResult?.(key, true);
+        if (create) notifyWorkspaceChanged();
+      }).catch((reason) => { if (token === navigationToken.current) { setError(errorText(reason)); onNavigationResult?.(key, false); } });
+    return () => { navigationToken.current += 1; };
+  }, [navigationRequest?.key]);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
 
@@ -264,9 +349,49 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
     };
   }, [mode, selected?.content, selected?.id, previewScale, renderTheme]);
 
-  const visibleMemos: SearchResult[] = query.trim()
+  const visibleMemos: SearchResult[] = (query.trim()
     ? (searchResults ?? [])
-    : memos.map((memo) => ({ memo, line_number: 1 }));
+    : memos.map((memo) => ({ memo, line_number: 1 }))).filter(({ memo }) =>
+      Boolean(memo.archived) === showArchived && (!filterTag || memo.tags.includes(filterTag)) && (category !== "pinned" || memo.pinned));
+
+  const workspaceFlag = async (flag: "pinned" | "archived", value: boolean) => {
+    if (!selected || saving || (flag === "archived" && !canDiscard())) return;
+    const session = { ...editorSession.current };
+    const memoId = selected.id;
+    setSaving(true);
+    try {
+      await invoke("memo_set_workspace_flag", { id: memoId, flag, value });
+      const currentSession = isCurrentSession(session);
+      setMemos((current) => current.map((memo) => memo.id === memoId ? { ...memo, [flag]: value } : memo));
+      if (currentSession) {
+        const updated = selectedRef.current?.id === memoId ? { ...selectedRef.current, [flag]: value } : null;
+        if (updated) { selectedRef.current = updated; setSelected(updated); }
+      }
+      if (flag === "archived") {
+        if (currentSession) { setDirty(false); dirtyRef.current = false; }
+        await loadMemos(undefined, showArchivedRef.current, session);
+      }
+      notifyWorkspaceChanged();
+    }
+    catch (reason) { if (isCurrentSession(session)) setError(errorText(reason)); }
+    finally { setSaving(false); }
+  };
+  const updateBatchTags = async (remove: boolean) => {
+    if (!batchTag.trim() || saving || (selected && mergeSelected.includes(selected.id) && !canDiscard())) return;
+    const affected = !!selected && mergeSelected.includes(selected.id);
+    const session = { ...editorSession.current };
+    setSaving(true);
+    const tags = batchTag.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+    try {
+      const result = await invoke<{updated: number; failed: Array<[number, string]>}>("memo_batch_update_tags", { ids: mergeSelected, add: remove ? [] : tags, remove: remove ? tags : [] });
+      const reloadSelected = isCurrentSession(session) && affected && !result.failed.some(([id]) => id === session.id);
+      if (reloadSelected) { setDirty(false); dirtyRef.current = false; }
+      setBatchTag(""); await loadMemos(reloadSelected ? selected?.id : undefined, showArchivedRef.current, session);
+      notifyWorkspaceChanged();
+      if (result.failed.length && isCurrentSession(session)) setError(`${result.updated} updated; ${result.failed.map(([id, reason]) => `${id}: ${reason}`).join("; ")}`);
+    } catch (reason) { if (isCurrentSession(session)) setError(errorText(reason)); }
+    finally { setSaving(false); }
+  };
 
   const search = async (value: string) => {
     setQuery(value);
@@ -362,20 +487,25 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
     if (!selected) return;
     // Restoring overwrites the editor: respect unsaved edits first.
     if (!canDiscard()) return;
+    const session = { ...editorSession.current };
     setRestoring(true);
     try {
       const now = new Date().toISOString().replace("T", " ").slice(0, 19);
       const saved = await invoke<Memo>("memo_revision_restore", { id: selected.id, revisionId, now });
-      setSelected(saved);
-      setDirty(false);
-      setRestored(true);
-      window.setTimeout(() => setRestored(false), 1500);
-      setRevisions(await invoke<Revision[]>("memo_revision_list", { id: selected.id }));
-      searchToken.current += 1;
-      setSearchResults([]);
-      await loadMemos(saved.id);
+      if (isCurrentSession(session)) {
+        const restoredMemo = { ...saved, pinned: selected.pinned, archived: selected.archived };
+        selectedRef.current = restoredMemo;
+        setSelected(restoredMemo);
+        setDirty(false); dirtyRef.current = false;
+        setRestored(true);
+        window.setTimeout(() => { if (isCurrentSession(session)) setRestored(false); }, 1500);
+        const revisions = await invoke<Revision[]>("memo_revision_list", { id: selected.id });
+        if (isCurrentSession(session)) setRevisions(revisions);
+      }
+      await loadMemos(isCurrentSession(session) ? saved.id : undefined, Boolean(selected.archived) || showArchivedRef.current, session);
+      notifyWorkspaceChanged();
     } catch (reason) {
-      setError(errorText(reason));
+      if (isCurrentSession(session)) setError(errorText(reason));
     } finally {
       setRestoring(false);
     }
@@ -383,38 +513,46 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
 
   const deleteRevision = async (revisionId: string) => {
     if (!selected) return;
+    const session = { ...editorSession.current };
     setRestoring(true);
     try {
       await invoke("memo_revision_delete", { id: selected.id, revisionId });
-      setRevisions(await invoke<Revision[]>("memo_revision_list", { id: selected.id }));
+      const revisions = await invoke<Revision[]>("memo_revision_list", { id: selected.id });
+      if (isCurrentSession(session)) setRevisions(revisions);
     } catch (reason) {
-      setError(errorText(reason));
+      if (isCurrentSession(session)) setError(errorText(reason));
     } finally {
       setRestoring(false);
     }
   };
   const selectMemo = (memo: Memo) => {
     if (selected?.id === memo.id || !canDiscard()) return;
-    setSelected(memo);
-    setDirty(false);
+    replaceEditor(memo);
+    navigationToken.current += 1;
+    setDirty(false); dirtyRef.current = false;
     setRevisions(null);
   };
 
   const createDraft = async () => {
     if (!canDiscard()) return;
+    const session = { ...editorSession.current };
     setSaving(true);
     setError("");
     try {
       const draft = emptyDraft(t.newTitle);
       const saved = await invoke<Memo>("memo_create", { memo: draft });
-      setDirty(false);
-      setMode("edit");
-      searchToken.current += 1;
-      setSearchResults(null);
-      setQuery("");
-      await loadMemos(saved.id);
+      knownMemoIds.current.add(saved.id);
+      if (isCurrentSession(session)) {
+        setDirty(false); dirtyRef.current = false;
+        setMode("edit");
+        searchToken.current += 1;
+        setSearchResults(null);
+        setQuery("");
+      }
+      await loadMemos(isCurrentSession(session) ? saved.id : undefined, showArchivedRef.current, session);
+      notifyWorkspaceChanged();
     } catch (reason) {
-      setError(errorText(reason));
+      if (isCurrentSession(session)) setError(errorText(reason));
     } finally {
       setSaving(false);
     }
@@ -422,38 +560,53 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
 
   const save = async () => {
     if (!selected) return;
+    const session = { ...editorSession.current };
     setSaving(true);
     setError("");
     try {
       const now = new Date().toISOString().replace("T", " ").slice(0, 19);
       const memo = { ...selected, title: selected.title.trim() || t.defaultFile, time: now, modified: now };
-      const exists = memos.some((item) => item.id === memo.id);
+      const exists = knownMemoIds.current.has(memo.id);
       const saved = await invoke<Memo>(exists ? "memo_update" : "memo_create", { memo });
-      setDirty(false);
-      searchToken.current += 1;
-      setSearchResults([]);
-      await loadMemos(saved.id);
+      knownMemoIds.current.add(saved.id);
+      const persisted = { ...saved, pinned: memo.pinned, archived: memo.archived };
+      syncMemoList(persisted);
+      const currentSession = isCurrentSession(session);
+      if (currentSession) {
+        selectedRef.current = persisted;
+        setSelected(persisted);
+        setDirty(false); dirtyRef.current = false;
+        searchToken.current += 1;
+        setSearchResults([]);
+      }
+      await loadMemos(currentSession ? saved.id : undefined, Boolean(memo.archived) || showArchivedRef.current, session);
+      notifyWorkspaceChanged();
     } catch (reason) {
-      setError(errorText(reason));
+      if (isCurrentSession(session)) setError(errorText(reason));
     } finally {
       setSaving(false);
     }
   };
 
   const remove = async () => {
-    if (!selected || !memos.some((memo) => memo.id === selected.id)) return;
+    if (!selected || !knownMemoIds.current.has(selected.id)) return;
     if (!window.confirm(t.confirmDelete)) return;
+    const session = { ...editorSession.current };
+    const memoId = selected.id;
     setSaving(true);
     setError("");
     try {
-      await invoke("memo_delete", { id: selected.id });
-      setDirty(false);
-      searchToken.current += 1;
-      setSearchResults([]);
-      await loadMemos();
+      await invoke("memo_delete", { id: memoId });
+      knownMemoIds.current.delete(memoId);
+      if (isCurrentSession(session)) {
+        setDirty(false); dirtyRef.current = false;
+        searchToken.current += 1;
+        setSearchResults([]);
+      }
+      await loadMemos(undefined, showArchivedRef.current, session);
+      notifyWorkspaceChanged();
     } catch (reason) {
-      setError(errorText(reason));
-      await runSearch(query);
+      if (isCurrentSession(session)) { setError(errorText(reason)); await runSearch(query); }
     } finally {
       setSearching(false);
       setSaving(false);
@@ -461,12 +614,15 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
   };
 
   const patchSelected = (patch: Partial<Memo>) => {
-    setSelected((memo) => (memo ? { ...memo, ...patch } : memo));
-    setDirty(true);
+    navigationToken.current += 1;
+    const memo = selectedRef.current;
+    replaceEditor(memo ? { ...memo, ...patch } : memo);
+    setDirty(true); dirtyRef.current = true;
   };
 
   const importMemos = async (files: FileList | null) => {
-    if (!files?.length) return;
+    if (!files?.length || !canDiscard()) return;
+    const session = { ...editorSession.current };
     const imported: Memo[] = [];
     for (const file of Array.from(files)) {
       try {
@@ -491,7 +647,11 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
         setError(`${t.importFail}${errorText(reason)}`);
       }
     }
-    if (imported.length) await loadMemos(imported[imported.length - 1].id);
+    if (imported.length) {
+      if (isCurrentSession(session)) { setDirty(false); dirtyRef.current = false; }
+      await loadMemos(isCurrentSession(session) ? imported[imported.length - 1].id : undefined, showArchivedRef.current, session);
+      notifyWorkspaceChanged();
+    }
     if (fileInput.current) fileInput.current.value = "";
   };
 
@@ -509,6 +669,14 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
 
   return (
     <section className="memo-page" aria-label={t.page}>
+      <MemoCategories language={language} category={category} tag={filterTag} tags={Array.from(new Set(memos.flatMap(memo => memo.tags))).sort()}
+        onCategory={value => {
+          setCategory(value);
+          const archived = value === "archived";
+          setShowArchived(archived);
+          showArchivedRef.current = archived;
+          void loadMemos(undefined, archived);
+        }} onTag={setFilterTag} />
       <aside className="memo-rail">
         <header className="memo-rail-header">
           <div className="memo-rail-buttons">
@@ -523,6 +691,10 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
         <label className="memo-search">
           <input value={query} disabled={saving} onChange={(event) => void search(event.target.value)} placeholder={t.search} />
         </label>
+        <div className="memo-library-tools">
+          <input aria-label={t.tagPrompt} value={batchTag} onChange={(event) => setBatchTag(event.target.value)} placeholder={t.tagPrompt} />
+          <button disabled={!mergeSelected.length} onClick={() => void updateBatchTags(false)}>{t.addTags}</button><button disabled={!mergeSelected.length} onClick={() => void updateBatchTags(true)}>{t.removeTags}</button>
+        </div>
         <div className="memo-list">
           {loading && <div className="memo-state">{t.loading}</div>}
           {!loading && searching && <div className="memo-state">{t.searching}</div>}
@@ -545,7 +717,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
                 className={`memo-list-item ${selected?.id === result.memo.id ? "active" : ""}`}
                 onClick={() => selectMemo(result.memo)}
               >
-                <strong>{result.memo.title || t.untitled}</strong>
+                <strong>{result.memo.pinned ? "★ " : ""}{result.memo.title || t.untitled}</strong>
                 <span>{result.memo.tags.map((tag) => `#${tag}`).join(" ") || result.memo.content.split("\n")[0] || ""}</span>
               </button>
             </div>
@@ -598,6 +770,8 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme }: MemoPa
                 />
                 <button className="memo-date-insert" onClick={insertDate} disabled={saving || mode === "preview"}>{t.insertDate}</button>
                 <button onClick={() => void openHistory()} disabled={saving || restoring || !selected}>{restored ? t.restored : t.history}</button>
+                <button disabled={saving} onClick={() => void workspaceFlag("pinned", !selected.pinned)}>{selected.pinned ? t.unpin : t.pin}</button>
+                <button disabled={saving} onClick={() => void workspaceFlag("archived", !selected.archived)}>{selected.archived ? t.restoreArchive : t.archive}</button>
               </div>
             </div>
             {revisions !== null && (

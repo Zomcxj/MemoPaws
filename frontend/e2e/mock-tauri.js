@@ -98,8 +98,8 @@
       { id: 3, name: "settings_api_key", type: "llm", url: "https://api.openai.com/v1", url_anthropic: "", note: "", order: 2, created: "1700000002" }
     ],
     memo_list: [
-      { id: 1, title: "Test Memo", content: "# Hello World\n\nThis is a test memo.", tags: ["test"], created: "2024-01-01T00:00:00Z", updated: "2024-01-01T00:00:00Z" },
-      { id: 2, title: "Second Memo", content: "Another memo.", tags: [], created: "2024-01-02T00:00:00Z", updated: "2024-01-02T00:00:00Z" }
+      { id: 1, title: "Test Memo", content: "# Hello World\n\nThis is a test memo.", tags: ["test"], time: "2024-01-01T00:00:00Z", created: "2024-01-01T00:00:00Z", modified: "2024-01-01T00:00:00Z" },
+      { id: 2, title: "Second Memo", content: "Another memo.", tags: [], time: "2024-01-02T00:00:00Z", created: "2024-01-02T00:00:00Z", modified: "2024-01-02T00:00:00Z" }
     ],
     history_list: [
       { time: "1700000000", type: "ocr", text: "Recognized text", ocr_text: "Recognized text", translate_text: null },
@@ -244,6 +244,34 @@
         } else if (command === "memo_render") {
           // Echo the requested theme so tests can observe which theme rendered.
           resolve("<p class=\"memo-render-theme\">" + String(args && args.theme) + "</p>" + MOCK_DATA.memo_render);
+        } else if (command === "memo_workspace_list") {
+          resolve(MOCK_DATA.memo_list.map((memo) => ({ memo, pinned: false, archived: false, ...(MOCK_DATA.memo_workspace_flags || {})[memo.id] })).filter((entry) => args.includeArchived || !entry.archived));
+        } else if (command === "memo_set_workspace_flag") {
+          MOCK_DATA.memo_workspace_flags = MOCK_DATA.memo_workspace_flags || {};
+          const flags = MOCK_DATA.memo_workspace_flags[args.id] || { pinned: false, archived: false };
+          flags[args.flag] = args.value;
+          MOCK_DATA.memo_workspace_flags[args.id] = flags;
+          resolve();
+        } else if (command === "memo_batch_update_tags") {
+          const failed = []; let updated = 0;
+          for (const id of new Set(args.ids || [])) {
+            const memo = MOCK_DATA.memo_list.find((item) => item.id === id);
+            if (!memo) { failed.push([id, `memo ${id} not found`]); continue; }
+            memo.tags = memo.tags.filter((tag) => !(args.remove || []).includes(tag));
+            for (const tag of args.add || []) if (!memo.tags.includes(tag)) memo.tags.push(tag);
+            updated += 1;
+          }
+          resolve({ updated, failed });
+        } else if (command === "memo_get") {
+          const memo = MOCK_DATA.memo_list.find((memo) => memo.id === args.id);
+          if (!memo) { reject(new Error(`memo ${args.id} not found`)); return; }
+          resolve(memo);
+        } else if (command === "global_search") {
+          const q = String(args.query || "").trim().toLowerCase();
+          resolve(!q ? [] : [
+            ...MOCK_DATA.clipboard_list.filter((item) => item.content_type === "text" && (item.text || "").toLowerCase().includes(q)).map((item) => ({ source: "clipboard", id: item.id, title: "Clipboard", text: item.text, time: item.time })),
+            ...MOCK_DATA.memo_list.filter((memo) => !((MOCK_DATA.memo_workspace_flags || {})[memo.id] || {}).archived && (memo.title + memo.content).toLowerCase().includes(q)).map((memo) => ({ source: "memo", id: memo.id, title: memo.title, text: memo.content, time: memo.time })),
+          ]);
         } else if (command === "memo_search") {
           // Simple case-insensitive filter so search-filtered merge tests observe real narrowing.
           const query = String((args && args.query) || "").trim().toLowerCase();
@@ -256,8 +284,14 @@
         } else if (command in MOCK_DATA) {
           resolve(MOCK_DATA[command]);
         } else if (command === "memo_update") {
-          resolve((args && args.memo) || { id: 1, title: "Updated", content: "", tags: [], created: "", updated: "" });
-        } else if (command === "memo_delete" || command === "delete" || command === "lock" || command === "set_master" || command === "remove_master" || command === "save_config" || command === "history_delete" || command === "history_clear" || command === "clipboard_delete" || command === "clipboard_clear" || command === "capture_delete") {
+          const index = MOCK_DATA.memo_list.findIndex((item) => item.id === args.memo.id);
+          if (index < 0) { reject(new Error("memo not found")); return; }
+          MOCK_DATA.memo_list[index] = args.memo;
+          resolve(args.memo);
+        } else if (command === "memo_delete") {
+          MOCK_DATA.memo_list = MOCK_DATA.memo_list.filter((memo) => memo.id !== args.id);
+          resolve();
+        } else if (command === "delete" || command === "lock" || command === "set_master" || command === "remove_master" || command === "save_config" || command === "history_delete" || command === "history_clear" || command === "clipboard_delete" || command === "clipboard_clear" || command === "capture_delete") {
           resolve();
         } else if (command === "add" || command === "update") {
           resolve({ id: 99, name: (args && args.entry && args.entry.name) || "New Key", type: (args && args.entry && args.entry.type) || "llm", url: (args && args.entry && args.entry.url) || "", url_anthropic: "", note: "", order: 0, created: String(Date.now()) });
@@ -413,7 +447,8 @@
             reject(new Error("Mock memo save failed"));
             return;
           }
-          resolve({ id: 99, title: (args && args.memo && args.memo.title) || "New", content: (args && args.memo && args.memo.content) || "", tags: [], created: new Date().toISOString(), updated: new Date().toISOString() });
+          MOCK_DATA.memo_list.push(args.memo);
+          resolve(args.memo);
         } else if (command === "memo_revision_list") {
           resolve(memoRevisions);
         } else if (command === "memo_revision_delete") {

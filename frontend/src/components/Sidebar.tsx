@@ -11,7 +11,7 @@ function readCollapsed(): boolean {
   }
 }
 
-export type Page = "recognize" | "memo" | "keys" | "clipboard" | "settings";
+export type Page = "workbench" | "recognize" | "memo" | "keys" | "clipboard" | "settings";
 export type Lang = "zh" | "en";
 
 interface SidebarProps {
@@ -22,11 +22,12 @@ interface SidebarProps {
 }
 
 const labels: Record<Lang, Record<Page, string>> = {
-  zh: { settings: "设置", recognize: "图片识别", clipboard: "剪切板", memo: "备忘录", keys: "密钥" },
-  en: { settings: "Settings", recognize: "Recognition", clipboard: "Clipboard", memo: "Notes", keys: "Keys" },
+  zh: { workbench: "工作台", settings: "设置", recognize: "图片识别", clipboard: "剪切板", memo: "备忘录", keys: "密钥" },
+  en: { workbench: "Workbench", settings: "Settings", recognize: "Recognition", clipboard: "Clipboard", memo: "Notes", keys: "Keys" },
 };
 
 const navItems = [
+  { page: "workbench" as Page, icon: "memo.svg" },
   { page: "settings" as Page, icon: "settings.svg" },
   { page: "recognize" as Page, icon: "camera.svg" },
   { page: "clipboard" as Page, icon: "clipboard.svg" },
