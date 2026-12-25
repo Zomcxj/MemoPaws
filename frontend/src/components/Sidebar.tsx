@@ -28,11 +28,12 @@ const labels: Record<Lang, Record<Page, string>> = {
 
 const navItems = [
   { page: "workbench" as Page, icon: "memo.svg" },
-  { page: "settings" as Page, icon: "settings.svg" },
   { page: "recognize" as Page, icon: "camera.svg" },
   { page: "clipboard" as Page, icon: "clipboard.svg" },
   { page: "memo" as Page, icon: "memo.svg" },
   { page: "keys" as Page, icon: "key.svg" },
+  // Settings sits last, below the other entries (update dot included).
+  { page: "settings" as Page, icon: "settings.svg" },
 ];
 
 export default function Sidebar({ currentPage, onNavigate, language = "zh", updateAvailable }: SidebarProps) {

@@ -378,9 +378,7 @@ pub async fn capture_overlay_begin(
                         let _ = overlay.hide();
                     }
                     if show_main {
-                        if let Some(main) = app_for_fallback.get_webview_window("main") {
-                            let _ = main.show();
-                        }
+                        crate::window_fx::show_main(&app_for_fallback);
                     }
                 }
             }
@@ -472,9 +470,7 @@ pub fn capture_overlay_end(
     // Tell the main page the session is over (fast path; it also polls status).
     let _ = app.emit("capture-ended", {});
     if show_main {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.show();
-        }
+        crate::window_fx::show_main(&app);
     }
     // A pin reveals only after the screen is clean: "everything exits, then the
     // pin appears". The overlay is already hidden above, so the desktop is

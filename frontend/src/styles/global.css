@@ -134,6 +134,19 @@ html[data-window="capture"] #root {
   background: transparent;
 }
 
+/* The webview may present its first frame of a newly shown window before the
+   window compositor has finished compositing it: the flash frame shows the
+   panel content at full strength over a near-white backdrop, then the real
+   (alpha-blended, dark) frame replaces it. Both are already at cell 0 of the
+   entry animation, so only a color/alpha difference can cause it.
+   `wry` double-buffers transparent windows (WS_EX_NOREDIRECTIONBITMAP), which
+   is what leaves that window able to paint a stale, un-composited frame. */
+html[data-window="tray-panel"],
+html[data-window="tray-panel"] body,
+html[data-window="tray-panel"] #root {
+  background: transparent;
+}
+
 .app-shell {
   display: flex;
   flex-direction: column;

@@ -3,14 +3,14 @@ const fs = require("fs");
 const path = require("path");
 
 const MOCK_SCRIPT = fs.readFileSync(path.join(__dirname, "mock-tauri.js"), "utf-8");
+const BASE_URL = process.env.MEMOPAWS_BASE_URL || "http://localhost:1420";
 
 (async () => {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   await page.addInitScript(MOCK_SCRIPT);
-  await page.goto("http://localhost:1420/", { waitUntil: "networkidle" });
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent("memopaws-capture")));
+  await page.goto(`${BASE_URL}/#capture-overlay`, { waitUntil: "networkidle" });
   await page.waitForSelector(".capture-overlay", { timeout: 5000 });
   // Simulate selecting a region
   const overlay = await page.locator(".capture-overlay").boundingBox();

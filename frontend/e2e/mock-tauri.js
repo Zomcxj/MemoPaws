@@ -5,6 +5,20 @@
   const MOCK_THEME_KEY = "memopaws-mock-backend-theme";
   const storedTheme = sessionStorage.getItem(MOCK_THEME_KEY);
   let backendTheme = storedTheme === "light" || storedTheme === "dark" || storedTheme === "auto" ? storedTheme : "dark";
+  const settingsChannel = new BroadcastChannel("memopaws-mock-settings");
+  const publishSetting = (event, payload) => {
+    window.__MOCK_TAURI_EMIT__(event, payload);
+    settingsChannel.postMessage({ event, payload });
+  };
+  settingsChannel.addEventListener("message", ({ data: { event, payload } }) => {
+    if (event === "theme-changed") {
+      backendTheme = payload;
+      sessionStorage.setItem(MOCK_THEME_KEY, payload);
+    } else if (event === "language-changed") {
+      sessionStorage.setItem("memopaws-mock-language", payload);
+    }
+    window.__MOCK_TAURI_EMIT__(event, payload);
+  });
   const themeCalls = [];
   const commandCalls = [];
   const windowCalls = [];
@@ -37,6 +51,11 @@
   let thumbFailOnce = null;
   // Memo save test hook: fail the next memo_create call once.
   let memoFailOnce = false;
+  // Tray quick-panel state.
+  let trayPanelPinned = false;
+  let translateFailOnce = false;
+  // Allows tray tests to observe copy operations without relying on browser permissions.
+  const clipboardWrites = [];
   // Mutable revision store so the delete flow can empty the list.
   let memoRevisions = [{ id: "rev-seed", time: "2026-10-31 10:00:00", content: "旧版本内容（恢复用）" }];
 
@@ -214,14 +233,16 @@
           themeCalls.push(nextTheme);
           if (nextTheme === "light" || nextTheme === "dark" || nextTheme === "auto") {
             backendTheme = nextTheme;
-            sessionStorage.setItem(MOCK_THEME_KEY, backendTheme);
+             sessionStorage.setItem(MOCK_THEME_KEY, backendTheme);
+             publishSetting("theme-changed", backendTheme);
           }
            resolve();
         } else if (command === "set_language") {
           const nextLanguage = args && args.language === "en" ? "en" : "zh";
           MOCK_DATA.get_config.language = nextLanguage;
           // The real backend persists the language into config: the mock mirrors it via sessionStorage across reloads.
-          sessionStorage.setItem("memopaws-mock-language", nextLanguage);
+           sessionStorage.setItem("memopaws-mock-language", nextLanguage);
+           publishSetting("language-changed", nextLanguage);
           resolve();
         } else if (command === "get_config") {
           const persistedLanguage = sessionStorage.getItem("memopaws-mock-language");
@@ -251,6 +272,7 @@
           const flags = MOCK_DATA.memo_workspace_flags[args.id] || { pinned: false, archived: false };
           flags[args.flag] = args.value;
           MOCK_DATA.memo_workspace_flags[args.id] = flags;
+          if (window.__MOCK_TAURI_EMIT__) window.__MOCK_TAURI_EMIT__("workspace-changed", { id: args.id });
           resolve();
         } else if (command === "memo_batch_update_tags") {
           const failed = []; let updated = 0;
@@ -261,6 +283,7 @@
             for (const tag of args.add || []) if (!memo.tags.includes(tag)) memo.tags.push(tag);
             updated += 1;
           }
+          if (window.__MOCK_TAURI_EMIT__) window.__MOCK_TAURI_EMIT__("workspace-changed", { id: null });
           resolve({ updated, failed });
         } else if (command === "memo_get") {
           const memo = MOCK_DATA.memo_list.find((memo) => memo.id === args.id);
@@ -286,12 +309,31 @@
         } else if (command === "memo_update") {
           const index = MOCK_DATA.memo_list.findIndex((item) => item.id === args.memo.id);
           if (index < 0) { reject(new Error("memo not found")); return; }
+          const expected = args.expected;
+          const current = MOCK_DATA.memo_list[index];
+          if (expected && ["id", "title", "content", "time", "created", "modified", "tags", "_file"].some(
+            (field) => JSON.stringify(expected[field]) !== JSON.stringify(current[field])
+          )) { reject("memo_conflict"); return; }
           MOCK_DATA.memo_list[index] = args.memo;
+          if (window.__MOCK_TAURI_EMIT__) window.__MOCK_TAURI_EMIT__("workspace-changed", { id: args.memo.id });
           resolve(args.memo);
         } else if (command === "memo_delete") {
           MOCK_DATA.memo_list = MOCK_DATA.memo_list.filter((memo) => memo.id !== args.id);
+          if (window.__MOCK_TAURI_EMIT__) window.__MOCK_TAURI_EMIT__("workspace-changed", { id: args.id });
           resolve();
-        } else if (command === "delete" || command === "lock" || command === "set_master" || command === "remove_master" || command === "save_config" || command === "history_delete" || command === "history_clear" || command === "clipboard_delete" || command === "clipboard_clear" || command === "capture_delete") {
+        } else if (command === "tray_panel_get_pinned") {
+          resolve(trayPanelPinned);
+        } else if (command === "tray_panel_set_pinned") {
+          trayPanelPinned = Boolean(args && args.pinned);
+          resolve(null);
+        } else if (command === "tray_panel_hide") {
+          resolve(null);
+        } else if (command === "tray_panel_open_main") {
+          resolve(null);
+        } else if (command === "clipboard_delete") {
+          MOCK_DATA.clipboard_list = MOCK_DATA.clipboard_list.filter((item) => item.id !== (args && args.id));
+          resolve();
+        } else if (command === "delete" || command === "lock" || command === "set_master" || command === "remove_master" || command === "save_config" || command === "history_delete" || command === "history_clear" || command === "clipboard_clear" || command === "capture_delete") {
           resolve();
         } else if (command === "add" || command === "update") {
           resolve({ id: 99, name: (args && args.entry && args.entry.name) || "New Key", type: (args && args.entry && args.entry.type) || "llm", url: (args && args.entry && args.entry.url) || "", url_anthropic: "", note: "", order: 0, created: String(Date.now()) });
@@ -407,6 +449,7 @@
           if (localOcrMode === "empty") { resolve({ text: "" }); return; }
           resolve({ text: "Local OCR example text" });
         } else if (command === "ai_translate") {
+          if (translateFailOnce) { translateFailOnce = false; reject(new Error("Mock translate failed")); return; }
           resolve({ text: "Mock translation" });
         } else if (command === "latest_release_version") {
           // The "__error__" sentinel mirrors the real backend's Err: the check itself failed (network/rate limit), invoke rejects.
@@ -448,6 +491,7 @@
             return;
           }
           MOCK_DATA.memo_list.push(args.memo);
+          if (window.__MOCK_TAURI_EMIT__) window.__MOCK_TAURI_EMIT__("workspace-changed", { id: args.memo.id });
           resolve(args.memo);
         } else if (command === "memo_revision_list") {
           resolve(memoRevisions);
@@ -533,6 +577,23 @@
   window.__MOCK_TAURI_WINDOW_CALLS__ = windowCalls;
   window.__MOCK_TAURI_RUNTIME_UPDATES__ = runtimeUpdates;
   window.__MOCK_TAURI_SET_API_MODE__ = function(mode) { apiTestMode = mode; };
+  window.__MOCK_TAURI_FAIL_TRANSLATE_ONCE__ = function() { translateFailOnce = true; };
+  window.__MOCK_TAURI_CLIPBOARD_WRITES__ = clipboardWrites;
+  try {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async function(text) { clipboardWrites.push({ type: "text", text: String(text) }); },
+      write: async function(items) {
+        const types = items.flatMap((item) => item.types || Object.keys(item.items || {}));
+        clipboardWrites.push({ type: "image", mimeTypes: types });
+      },
+      readText: async function() { return ""; },
+    } });
+  } catch (error) { console.warn("[Mock] Clipboard API could not be replaced:", error); }
+  if (typeof window.ClipboardItem === "undefined") {
+    window.ClipboardItem = class MockClipboardItem {
+      constructor(items) { this.items = items; this.types = Object.keys(items); }
+    };
+  }
   window.__MOCK_TAURI_SET_FULLSCREEN__ = function(value) { fullscreen = Boolean(value); };
   // Simulates the native destroyed hook: removes the pin; restores visibility only when it returns
   // true (last pin closed and the window was visible before the first pin).

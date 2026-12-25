@@ -82,6 +82,8 @@ const copy = {
     importFail: "导入失败：",
     defaultFile: "备忘录",
     unsaved: "当前备忘录有未保存修改，确定切换吗？",
+    externalUpdate: "该笔记已在其他窗口更新，草稿尚未保存。",
+    reload: "重新加载",
     confirmDelete: "确定删除这条备忘录吗？",
     syncTodo: "暂未实现",
     copyCode: "复制代码",
@@ -132,6 +134,8 @@ const copy = {
     importFail: "Import failed: ",
     defaultFile: "memo",
     unsaved: "Memo has unsaved changes. Switch anyway?",
+    externalUpdate: "This note was updated in another window. Your draft has not been saved.",
+    reload: "Reload",
     confirmDelete: "Delete this memo?",
     syncTodo: "Not implemented yet",
     copyCode: "Copy code",
@@ -196,6 +200,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
   const knownMemoIds = useRef(new Set<number>());
   const editorSession = useRef({ id: selected?.id ?? null, generation: 0 });
   const selectedRef = useRef(selected);
+  const savedSnapshot = useRef<Memo | null>(null);
   selectedRef.current = selected;
   dirtyRef.current = dirty;
   showArchivedRef.current = showArchived;
@@ -215,6 +220,10 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
     editorSession.current = { id: memo?.id ?? null, generation: editorSession.current.generation + 1 };
     selectedRef.current = memo;
     setSelected(memo);
+  };
+  const openSavedMemo = (memo: Memo | null) => {
+    savedSnapshot.current = memo;
+    replaceEditor(memo);
   };
   const syncMemoList = (memo: Memo) => {
     setMemos((current) => [memo, ...current.filter((item) => item.id !== memo.id)].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified)));
@@ -263,8 +272,8 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
       setMemos(memosWithFlags);
       if (isCurrentSession(expectedSession) && !(dirtyRef.current && !preferredId)) {
         const next = memosWithFlags.find((memo) => memo.id === (preferredId ?? editorSession.current.id)) ?? memosWithFlags.find((memo) => !memo.archived) ?? null;
-        if (next?.id !== editorSession.current.id) replaceEditor(next);
-        else { selectedRef.current = next; setSelected(next); }
+        if (next?.id !== editorSession.current.id) openSavedMemo(next);
+        else { savedSnapshot.current = next; selectedRef.current = next; setSelected(next); }
       }
       if (queryRef.current.trim()) await runSearch(queryRef.current);
     } catch (reason) {
@@ -294,7 +303,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
         const flags = entries.find((entry) => entry.memo.id === memo.id);
         const opened = { ...memo, pinned: flags?.pinned ?? false, archived: flags?.archived ?? false };
         knownMemoIds.current.add(memo.id);
-        replaceEditor(opened);
+        openSavedMemo(opened);
         syncMemoList(opened);
         setDirty(false); dirtyRef.current = false; setRevisions(null); setLoading(false);
         setShowArchived(flags?.archived ?? false); setCategory(flags?.archived ? "archived" : "all"); setFilterTag(""); setQuery(""); setSearchResults(null); searchToken.current += 1;
@@ -494,6 +503,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
       const saved = await invoke<Memo>("memo_revision_restore", { id: selected.id, revisionId, now });
       if (isCurrentSession(session)) {
         const restoredMemo = { ...saved, pinned: selected.pinned, archived: selected.archived };
+        savedSnapshot.current = restoredMemo;
         selectedRef.current = restoredMemo;
         setSelected(restoredMemo);
         setDirty(false); dirtyRef.current = false;
@@ -527,7 +537,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
   };
   const selectMemo = (memo: Memo) => {
     if (selected?.id === memo.id || !canDiscard()) return;
-    replaceEditor(memo);
+    openSavedMemo(memo);
     navigationToken.current += 1;
     setDirty(false); dirtyRef.current = false;
     setRevisions(null);
@@ -567,12 +577,15 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
       const now = new Date().toISOString().replace("T", " ").slice(0, 19);
       const memo = { ...selected, title: selected.title.trim() || t.defaultFile, time: now, modified: now };
       const exists = knownMemoIds.current.has(memo.id);
-      const saved = await invoke<Memo>(exists ? "memo_update" : "memo_create", { memo });
+      const saved = exists
+        ? await invoke<Memo>("memo_update", { memo, expected: savedSnapshot.current })
+        : await invoke<Memo>("memo_create", { memo });
       knownMemoIds.current.add(saved.id);
       const persisted = { ...saved, pinned: memo.pinned, archived: memo.archived };
       syncMemoList(persisted);
       const currentSession = isCurrentSession(session);
       if (currentSession) {
+        savedSnapshot.current = persisted;
         selectedRef.current = persisted;
         setSelected(persisted);
         setDirty(false); dirtyRef.current = false;
@@ -582,9 +595,23 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
       await loadMemos(currentSession ? saved.id : undefined, Boolean(memo.archived) || showArchivedRef.current, session);
       notifyWorkspaceChanged();
     } catch (reason) {
-      if (isCurrentSession(session)) setError(errorText(reason));
+      if (isCurrentSession(session)) setError(reason === "memo_conflict" ? t.externalUpdate : errorText(reason));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const reloadMemo = async () => {
+    if (!selected) return;
+    const session = { ...editorSession.current };
+    try {
+      const fresh = await invoke<Memo>("memo_get", { id: selected.id });
+      if (!isCurrentSession(session)) return;
+      openSavedMemo({ ...fresh, pinned: selected.pinned, archived: selected.archived });
+      setDirty(false); dirtyRef.current = false;
+      setError("");
+    } catch (reason) {
+      if (isCurrentSession(session)) setError(errorText(reason));
     }
   };
 
@@ -730,6 +757,7 @@ export function MemoPage({ language = "zh", onDirtyChange, renderTheme, navigati
         {error && (
           <div className="memo-error" role="alert">
             <span>{error}</span>
+            {error === t.externalUpdate && <button onClick={() => void reloadMemo()}>{t.reload}</button>}
             <button onClick={() => setError("")}>{t.close}</button>
           </div>
         )}

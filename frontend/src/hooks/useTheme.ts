@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type Theme = "dark" | "light";
 export type ThemeMode = Theme | "auto";
@@ -42,6 +43,14 @@ export function useTheme() {
 
   useEffect(() => {
     let active = true;
+    const unlisten = listen<ThemeMode>("theme-changed", ({ payload }) => {
+      if (!active || !isThemeMode(payload) || payload === themeRef.current) return;
+      explicitThemeChangeRef.current = true;
+      themeRef.current = payload;
+      setThemeState(payload);
+      startTransition();
+      apply(payload);
+    });
 
     invoke<string>("get_theme")
       .then((value) => {
@@ -60,6 +69,7 @@ export function useTheme() {
 
     return () => {
       active = false;
+      void unlisten.then((stop) => stop()).catch(() => {});
     };
   }, []);
 

@@ -4,7 +4,40 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MemoPaws</title>
+    <style id="boot-paint">
+      /* Painted before any script runs. The panel window is transparent, so the
+         page must not paint its default white canvas: that white page is what
+         flashed over the desktop for a frame when the window was revealed. */
+      html,
+      body {
+        background: transparent;
+      }
+      /* The main window is transparent too (the shell paints over it); with the
+         boot canvas transparent it needs its own fill, which is restated by the
+         app stylesheet once it loads. */
+      html[data-window="main"],
+      html[data-window="main"] body {
+        background: #262624;
+      }
+      html[data-window="main"][data-theme="light"],
+      html[data-window="main"][data-theme="light"] body {
+        background: #faf8f6;
+      }
+    </style>
     <script>
+      // Window kind first: the boot stylesheet above keys off it, so this must
+      // run before the first paint.
+      (function () {
+        var hash = window.location.hash;
+        document.documentElement.dataset.window =
+          hash === "#pin"
+            ? "pin"
+            : hash === "#capture-overlay"
+              ? "capture"
+              : hash === "#tray-panel"
+                ? "tray-panel"
+                : "main";
+      })();
       // Paint the persisted theme before the first CSS frame: a default light
       // frame escaping at boot, or re-presented while a window hides for
       // capture, reads as a fullscreen flash on the dark desktop.

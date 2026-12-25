@@ -8,7 +8,7 @@ use memopaws_memo::renderer::{render_markdown, RenderTheme};
 use memopaws_memo::search::search_memos;
 use memopaws_memo::storage::{
     build_frontmatter, create_memo, delete_memo, list_memos, parse_frontmatter, read_memo,
-    safe_memo_path, sanitize_filename, update_memo, MemoError,
+    safe_memo_path, sanitize_filename, update_memo, update_memo_if_unchanged, MemoError,
 };
 
 struct TestDir(PathBuf);
@@ -132,6 +132,51 @@ fn update_keeps_existing_filename_when_title_changes() {
     assert_eq!(updated.file, original.file);
     assert!(!dir.path().join("Renamed_30.md").exists());
     assert_eq!(read_memo(dir.path(), 30).unwrap().content, "new");
+}
+
+#[test]
+fn concurrent_saves_from_the_same_snapshot_keep_only_the_first_write() {
+    let dir = TestDir::new("competing-saves");
+    let baseline = create_memo(dir.path(), memo(31, "Shared", "original", "2026-01-01 10:00:00")).unwrap();
+    let ready = std::sync::Barrier::new(2);
+    let save = |content: &str| {
+        let mut draft = baseline.clone();
+        draft.content = content.to_string();
+        ready.wait();
+        update_memo_if_unchanged(dir.path(), draft, &baseline)
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| save("desktop edit"));
+        let b = scope.spawn(|| save("tray edit"));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let saved = match (a, b) {
+        (Ok(saved), Err(MemoError::Conflict(_))) | (Err(MemoError::Conflict(_)), Ok(saved)) => saved,
+        results => panic!("expected one save and one conflict: {results:?}"),
+    };
+    assert_eq!(read_memo(dir.path(), 31).unwrap(), saved);
+    let revisions = memopaws_memo::revisions::list_revisions(dir.path(), 31).unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].content, "original");
+}
+
+#[test]
+fn checked_save_rejects_tag_only_changes_and_accepts_a_fresh_snapshot() {
+    let dir = TestDir::new("checked-tags");
+    let baseline = create_memo(dir.path(), memo(32, "Shared", "original", "2026-01-01 10:00:00")).unwrap();
+    let result = memopaws_memo::storage::batch_update_tags(dir.path(), &[32], &["new-tag".into()], &[]).unwrap();
+    assert_eq!(result.updated, 1);
+    let fresh = read_memo(dir.path(), 32).unwrap();
+    let mut draft = baseline.clone();
+    draft.title = "Renamed".into();
+    assert!(matches!(update_memo_if_unchanged(dir.path(), draft, &baseline), Err(MemoError::Conflict(_))));
+    assert_eq!(read_memo(dir.path(), 32).unwrap(), fresh);
+
+    let mut draft = fresh.clone();
+    draft.content = "Updated\n".into();
+    let saved = update_memo_if_unchanged(dir.path(), draft, &fresh).unwrap();
+    assert_eq!(saved, read_memo(dir.path(), 32).unwrap(), "the save response is the next checked snapshot");
+    assert!(saved.tags.iter().any(|tag| tag == "new-tag"));
 }
 
 #[test]

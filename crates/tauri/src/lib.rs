@@ -7,6 +7,8 @@ mod pinned_images;
 mod text_replacer;
 mod text_replacer_hook;
 mod tray;
+mod tray_panel;
+mod window_fx;
 
 use std::sync::{Arc, Mutex};
 
@@ -126,6 +128,7 @@ pub fn run() {
             memopaws_core::init();
             app.manage(hotkeys::ShortcutActions::default());
             app.manage(pinned_images::PinState::default());
+            app.manage(tray_panel::TrayPanelState::default());
             app.manage(Mutex::new(capture_overlay::CaptureOverlayState::default()));
             let path = memopaws_core::paths::keys_path().map_err(|error| error.to_string())?;
             let vault = memopaws_keys::KeyVault::load(path)
@@ -153,7 +156,6 @@ pub fn run() {
             commands::validate_text_replacements(&config.text_replacements)?;
             let text_replacer = Arc::new(TextReplacerState::new(config.text_replacements.clone()));
             app.manage(Arc::clone(&text_replacer));
-            let _ = app.emit("theme-changed", "dark");
             if let Err(error) = hotkeys::register_from_config(&app.handle()) {
                 eprintln!("global shortcut registration: {error}");
             }
@@ -269,8 +271,35 @@ pub fn run() {
             text_replacement_delete,
             download_update,
             latest_release_version,
+            tray_panel::tray_panel_get_pinned,
+            tray_panel::tray_panel_set_pinned,
+            tray_panel::tray_panel_hide,
+            tray_panel::tray_panel_finish_hide,
+            tray_panel::tray_panel_open_main,
         ])
         .on_window_event(|window, event| {
+            if window.label() == tray_panel::TRAY_PANEL_LABEL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    tray_panel::hide_tray_panel(&window.app_handle());
+                }
+                if matches!(event, tauri::WindowEvent::Focused(false)) {
+                    let state = window.app_handle().state::<tray_panel::TrayPanelState>();
+                    let pinned = state.is_pinned();
+                    // Only a switch to a different application dismisses the panel,
+                    // and never during the brief grace right after opening (Windows
+                    // reports a spurious blur when a background popup cannot take
+                    // foreground). Blurring to the taskbar or within this process is
+                    // ignored; the single-click toggle handles the tray case.
+                    if tray_panel::should_hide_on_blur(pinned)
+                        && !state.within_open_grace()
+                        && tray_panel::blur_should_dismiss()
+                    {
+                        tray_panel::hide_tray_panel(&window.app_handle());
+                    }
+                }
+                return;
+            }
             // Independent pin windows own their cleanup: destroy → registry
             // removal → main-window restore only after the last one closes.
             if window.label().starts_with("pin-") {
@@ -288,9 +317,7 @@ pub fn run() {
                     let pins = window.app_handle().state::<pinned_images::PinState>();
                     if let Ok(show_main) = pinned_images::finish_session(&pins, "cancel") {
                         if show_main {
-                            if let Some(main) = window.app_handle().get_webview_window("main") {
-                                let _ = main.show();
-                            }
+                            window_fx::show_main(&window.app_handle());
                         }
                     }
                 }
@@ -314,7 +341,7 @@ pub fn run() {
                             let _ = window.emit("vault-locked", ());
                         }
                         CloseOperation::HideWindow => {
-                            let _ = window.hide();
+                            window_fx::hide_main(&window.app_handle());
                         }
                         CloseOperation::Exit => window.app_handle().exit(0),
                     }

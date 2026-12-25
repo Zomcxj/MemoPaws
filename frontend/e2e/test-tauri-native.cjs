@@ -14,6 +14,7 @@
 const { chromium } = require('playwright');
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('node:os');
 const path = require('path');
 
 function argValue(name, fallback) {
@@ -26,10 +27,8 @@ const LABEL = argValue('label', process.env.TAURI_TEST_LABEL || 'app');
 const CDP_PORT = argValue('port', process.env.TAURI_CDP_PORT || '9222');
 const CDP_URL = process.env.TAURI_CDP_URL || `http://localhost:${CDP_PORT}`;
 const SCREENSHOTS_DIR = path.join(__dirname, 'screenshots', `tauri-${LABEL}`);
-const TEST_HOME = path.join(__dirname, `.tauri-test-home-${LABEL}`);
-const WEBVIEW_DATA = path.join(TEST_HOME, `webview-${LABEL}`);
-
 const DESTINATIONS = {
+  '工作台': '.workbench',
   '识别': '.recognize-page',
   '备忘录': '.memo-page',
   '密钥': '.keys-page',
@@ -59,25 +58,27 @@ function findTauriExe() {
 
 async function runTests() {
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
-  fs.rmSync(TEST_HOME, { recursive: true, force: true });
-  fs.mkdirSync(TEST_HOME, { recursive: true });
-
   const tauriExe = findTauriExe();
+  const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memopaws-native-'));
+  const webviewData = path.join(testHome, 'webview');
   console.log(`[${LABEL}] Tauri executable:`, tauriExe);
   const tauriProcess = spawn(tauriExe, [], {
     stdio: 'pipe',
     detached: false,
     env: {
       ...process.env,
-      HOME: TEST_HOME,
+      HOME: testHome,
       // WebView2 153 refuses to open the CDP port when USERPROFILE is redirected,
       // so native tests must not override it; MEMOPAWS_HOME keeps data isolated.
-      MEMOPAWS_HOME: TEST_HOME,
+      MEMOPAWS_HOME: testHome,
       MEMOPAWS_E2E_HIDDEN: '1',
-      WEBVIEW2_USER_DATA_FOLDER: WEBVIEW_DATA,
+      WEBVIEW2_USER_DATA_FOLDER: webviewData,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --remote-allow-origins=*`,
     },
   });
+  tauriProcess.on('error', (error) => console.error('Failed to launch native app:', error));
+  tauriProcess.stderr.on('data', (data) => process.stderr.write(data));
+  const exited = new Promise(resolve => tauriProcess.once('close', resolve));
   let browser;
 
   try {
@@ -97,13 +98,20 @@ async function runTests() {
       throw new Error(`Native Tauri/CDP runtime unavailable on ${CDP_URL}; no UI actions were run: ${lastCdpError.message}`);
     }
 
-    const context = browser.contexts()[0] || await browser.newContext({ viewport: { width: 1460, height: 960 } });
-    const page = context.pages()[0] || await context.newPage();
-    await page.waitForSelector('.recognize-page', { timeout: 60000 });
+    const context = browser.contexts()[0];
+    // The capture overlay is pre-created, so the first CDP target need not be main.
+    const isMain = (page) => /tauri\.localhost|localhost:\d+/.test(page.url()) && !new URL(page.url()).hash;
+    const deadline = Date.now() + 30000;
+    let page;
+    while (!(page = context.pages().find(isMain)) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (!page) throw new Error('Native main WebView was not found');
+    await page.locator('.workbench:visible').waitFor();
 
     async function assertCanonicalPage(expectedNav) {
       const selectors = Object.values(DESTINATIONS);
-      const counts = await Promise.all(selectors.map(selector => page.locator(selector).count()));
+      const counts = await Promise.all(selectors.map(selector => page.locator(`${selector}:visible`).count()));
       const total = counts.reduce((sum, count) => sum + count, 0);
       const expectedIndex = selectors.indexOf(DESTINATIONS[expectedNav]);
       if (total !== 1 || counts[expectedIndex] !== 1) {
@@ -111,7 +119,7 @@ async function runTests() {
       }
     }
 
-    await assertCanonicalPage('识别');
+    await assertCanonicalPage('工作台');
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, '01-default.png'), fullPage: false });
 
     for (let i = 0; i < PAGES.length; i++) {
@@ -158,7 +166,7 @@ async function runTests() {
     try {
       if (browser) await browser.close();
     } finally {
-      if (!tauriProcess.killed) {
+      if (tauriProcess.pid && tauriProcess.exitCode === null && tauriProcess.signalCode === null) {
         if (process.platform === 'win32') {
           // /t /f kills the WebView2 child processes too, which otherwise keep
           // the user-data folder locked and make the rmSync below fail.
@@ -167,10 +175,10 @@ async function runTests() {
           tauriProcess.kill();
         }
       }
-      if (tauriProcess.exitCode === null) await new Promise(resolve => tauriProcess.once('exit', resolve));
+      await exited;
       for (let attempt = 0; attempt < 10; attempt++) {
         try {
-          fs.rmSync(TEST_HOME, { recursive: true, force: true });
+          fs.rmSync(testHome, { recursive: true, force: true });
           break;
         } catch (error) {
           if (!['EPERM', 'ENOTEMPTY', 'EBUSY'].includes(error.code) || attempt === 9) throw error;

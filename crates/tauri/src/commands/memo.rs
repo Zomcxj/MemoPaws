@@ -3,6 +3,11 @@ use memopaws_memo::model::Memo;
 use memopaws_memo::renderer::{render_markdown, RenderTheme};
 use memopaws_memo::search::MemoSearchResult;
 use memopaws_memo::{migrate, revisions, search, storage};
+use tauri::Emitter;
+
+fn emit_workspace_changed(app: &tauri::AppHandle, id: Option<i64>) {
+    let _ = app.emit("workspace-changed", serde_json::json!({ "id": id }));
+}
 
 
 
@@ -39,13 +44,17 @@ pub fn memo_workspace_list(include_archived: bool) -> Result<Vec<serde_json::Val
 }
 
 #[tauri::command]
-pub fn memo_set_workspace_flag(id: i64, flag: String, value: bool) -> Result<(), String> {
-    storage::set_workspace_flag(&memo_dir()?, id, &flag, value).map_err(|error| error.to_string())
+pub fn memo_set_workspace_flag(app: tauri::AppHandle, id: i64, flag: String, value: bool) -> Result<(), String> {
+    storage::set_workspace_flag(&memo_dir()?, id, &flag, value).map_err(|error| error.to_string())?;
+    emit_workspace_changed(&app, Some(id));
+    Ok(())
 }
 
 #[tauri::command]
-pub fn memo_batch_update_tags(ids: Vec<i64>, add: Vec<String>, remove: Vec<String>) -> Result<storage::BatchTagResult, String> {
-    storage::batch_update_tags(&memo_dir()?, &ids, &add, &remove).map_err(|error| error.to_string())
+pub fn memo_batch_update_tags(app: tauri::AppHandle, ids: Vec<i64>, add: Vec<String>, remove: Vec<String>) -> Result<storage::BatchTagResult, String> {
+    let result = storage::batch_update_tags(&memo_dir()?, &ids, &add, &remove).map_err(|error| error.to_string())?;
+    emit_workspace_changed(&app, None);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -54,13 +63,25 @@ pub fn memo_get(id: i64) -> Result<Memo, String> {
 }
 
 #[tauri::command]
-pub fn memo_create(memo: Memo) -> Result<Memo, String> {
-    storage::create_memo(&memo_dir()?, memo).map_err(|error| error.to_string())
+pub fn memo_create(app: tauri::AppHandle, memo: Memo) -> Result<Memo, String> {
+    let created = storage::create_memo(&memo_dir()?, memo).map_err(|error| error.to_string())?;
+    emit_workspace_changed(&app, Some(created.id));
+    Ok(created)
 }
 
 #[tauri::command]
-pub fn memo_update(memo: Memo) -> Result<Memo, String> {
-    storage::update_memo(&memo_dir()?, memo).map_err(|error| error.to_string())
+pub fn memo_update(app: tauri::AppHandle, memo: Memo, expected: Option<Memo>) -> Result<Memo, String> {
+    let dir = memo_dir()?;
+    let updated = match expected {
+        Some(expected) => storage::update_memo_if_unchanged(&dir, memo, &expected),
+        None => storage::update_memo(&dir, memo),
+    }
+    .map_err(|error| match error {
+        storage::MemoError::Conflict(_) => "memo_conflict".to_string(),
+        _ => error.to_string(),
+    })?;
+    emit_workspace_changed(&app, Some(updated.id));
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -69,18 +90,21 @@ pub fn memo_revision_list(id: i64) -> Result<Vec<revisions::Revision>, String> {
 }
 
 #[tauri::command]
-pub fn memo_revision_restore(id: i64, revision_id: String, now: String) -> Result<Memo, String> {
+pub fn memo_revision_restore(app: tauri::AppHandle, id: i64, revision_id: String, now: String) -> Result<Memo, String> {
     let dir = memo_dir()?;
     let revisions = revisions::list_revisions(&dir, id).map_err(|error| error.to_string())?;
     let revision = revisions
         .iter()
         .find(|revision| revision.id == revision_id)
         .ok_or_else(|| format!("revision {revision_id} not found"))?;
-    let mut memo = storage::read_memo(&dir, id).map_err(|error| error.to_string())?;
+    let expected = storage::read_memo(&dir, id).map_err(|error| error.to_string())?;
+    let mut memo = expected.clone();
     memo.content = revision.content.clone();
     memo.modified = now;
-    // update_memo snapshots the current content, so a restore never loses data.
-    storage::update_memo(&dir, memo).map_err(|error| error.to_string())
+    // The checked write snapshots the current content before restoring.
+    let updated = storage::update_memo_if_unchanged(&dir, memo, &expected).map_err(|error| error.to_string())?;
+    emit_workspace_changed(&app, Some(updated.id));
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -89,8 +113,10 @@ pub fn memo_revision_delete(id: i64, revision_id: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub fn memo_delete(id: i64) -> Result<(), String> {
-    storage::delete_memo(&memo_dir()?, id).map_err(|error| error.to_string())
+pub fn memo_delete(app: tauri::AppHandle, id: i64) -> Result<(), String> {
+    storage::delete_memo(&memo_dir()?, id).map_err(|error| error.to_string())?;
+    emit_workspace_changed(&app, Some(id));
+    Ok(())
 }
 
 #[tauri::command]

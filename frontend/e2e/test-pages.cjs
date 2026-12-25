@@ -5,11 +5,12 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 
-const BASE_URL = 'http://localhost:1420';
+const BASE_URL = process.env.MEMOPAWS_E2E_BASE_URL || 'http://localhost:1420';
 const SCREENSHOTS_DIR = path.join(__dirname, 'screenshots');
 const MOCK_SCRIPT = fs.readFileSync(path.join(__dirname, 'mock-tauri.js'), 'utf-8');
 
 const PAGES = [
+  { name: 'workbench', label: '工作台', selector: '.workbench' },
   { name: 'recognize', label: '识别页', selector: '.recognize-page' },
   { name: 'memo', label: '备忘录页', selector: '.memo-page' },
   { name: 'keys', label: '密钥页', selector: '.keys-page' },
@@ -26,11 +27,11 @@ const NAV_LABELS = {
 };
 
 async function assertCanonicalPage(page, expectedName) {
-  const counts = await Promise.all(PAGES.map(({ selector }) => page.locator(selector).count()));
+  const counts = await Promise.all(PAGES.map(({ selector }) => page.locator(`${selector}:visible`).count()));
   const total = counts.reduce((sum, count) => sum + count, 0);
   const expectedIndex = PAGES.findIndex(({ name }) => name === expectedName);
   if (total !== 1 || counts[expectedIndex] !== 1) {
-    throw new Error(`Expected exactly one canonical page selector total for "${expectedName}", found total=${total}, counts=${JSON.stringify(counts)}`);
+    throw new Error(`Expected exactly one visible canonical page for "${expectedName}", found total=${total}, counts=${JSON.stringify(counts)}`);
   }
 }
 
@@ -53,17 +54,16 @@ async function runTests() {
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(1000); // Wait for React to render
 
-  await assertCanonicalPage(page, 'recognize');
+  await assertCanonicalPage(page, 'workbench');
 
-  // Take initial screenshot (recognize page is default)
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, '01-recognize-default.png'), fullPage: false });
-  console.log('Screenshot: 01-recognize-default.png');
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, '00-workbench-default.png'), fullPage: false });
+  console.log('Screenshot: 00-workbench-default.png');
 
-  // Click through each page and take screenshots
-  for (let i = 0; i < PAGES.length; i++) {
+  // Click through the remaining pages and take screenshots.
+  for (let i = 1; i < PAGES.length; i++) {
     const { name, label, selector } = PAGES[i];
     const navLabel = NAV_LABELS[name];
-    const num = String(i + 1).padStart(2, '0');
+    const num = String(i).padStart(2, '0');
 
     console.log(`Navigating to ${label} (${navLabel})...`);
 

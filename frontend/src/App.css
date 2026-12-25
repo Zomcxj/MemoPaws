@@ -47,6 +47,9 @@
   }
 }
 
+/* Main-window show/hide is instant: no entry/leave transition.
+   (The window is transparent, the shell paints over it.) */
+
 .page {
   padding: 1rem;
 }

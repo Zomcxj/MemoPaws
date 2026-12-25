@@ -93,6 +93,7 @@ E2E 测试基于 Playwright，测试文件位于 `frontend/e2e/`：
 
 ```bash
 node frontend/e2e/test-static-contracts.cjs
+node frontend/e2e/run-workspace.cjs test-tray-panel.cjs test-productivity-workspace.cjs
 node frontend/e2e/test-pages.cjs
 node frontend/e2e/test-navigation.cjs
 node frontend/e2e/test-capture-overlay.cjs
@@ -106,6 +107,7 @@ npm --prefix frontend run test:tauri
 > 注意：
 >
 > - `test-static-contracts.cjs` 只读文件，无需开发服务器，可单独运行。
+> - `run-workspace.cjs` 自行启动并关闭 1430 端口的开发服务器，托盘面板和工作台回归可一起运行。
 > - 其余 mock E2E 测试需要前端开发服务器运行在 `http://localhost:1420`。
 > - `npm --prefix frontend run test:tauri` 会先构建当前 release binary，再用临时数据目录和 WebView2 profile 启动 MemoPaws，并通过 CDP 把同一套原生测试跑两遍（`--label=app --port=9222` 与 `--label=driver --port=9223`）。
 > - 原生 e2e 不得重定向 `USERPROFILE`（WebView2 153 在该条件下不监听 CDP 端口）；测试数据隔离由 `MEMOPAWS_HOME` 与 `WEBVIEW2_USER_DATA_FOLDER` 保证。

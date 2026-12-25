@@ -189,12 +189,14 @@ fn valid_shortcut(shortcut: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn set_theme(theme: String) -> Result<(), String> {
+pub fn set_theme(theme: String, app: tauri::AppHandle) -> Result<(), String> {
     let theme = validate_set_theme_request(theme)?;
     set_theme_at(
         &memopaws_core::paths::config_path().map_err(|error| error.to_string())?,
         &theme,
-    )
+    )?;
+    let _ = app.emit("theme-changed", theme);
+    Ok(())
 }
 
 #[tauri::command]
@@ -208,7 +210,8 @@ pub fn set_language(language: String, app: tauri::AppHandle) -> Result<(), Strin
         memopaws_config::config::AppConfig::load_from(&path).map_err(|error| error.to_string())?;
     config.language = Some(language.to_string());
     config.save_to(&path).map_err(|error| error.to_string())?;
-    crate::tray::setup_tray(&app).map_err(|error| error.to_string())
+    let _ = app.emit("language-changed", language);
+    crate::tray::update_tray_menu(&app, language == "en").map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -364,11 +367,10 @@ pub fn show_main_window_when_ready(app: tauri::AppHandle) -> Result<(), String> 
     if e2e_hidden_mode() {
         return Ok(());
     }
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "main window not found".to_string())?;
-    window.show().map_err(|error| error.to_string())?;
-    window.set_focus().map_err(|error| error.to_string())?;
+    if app.get_webview_window("main").is_none() {
+        return Err("main window not found".to_string());
+    }
+    crate::window_fx::reveal_main(&app);
     Ok(())
 }
 

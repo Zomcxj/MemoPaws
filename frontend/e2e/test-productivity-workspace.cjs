@@ -12,7 +12,9 @@ async function open(browser, extra) {
   await page.addInitScript(mock);
   if (extra) await page.addInitScript(extra);
   await page.goto(BASE);
-  await page.locator('.workbench-note').first().waitFor();
+  // The memo fixture can archive every seeded note before a later independent
+  // context starts; wait for the persistent workbench shell, not a nonempty list.
+  await page.locator('.workbench').waitFor();
   return { context, page };
 }
 async function metadata(browser) {
@@ -252,9 +254,13 @@ async function archiveExactCrud(browser) {
   for (const action of ['save', 'delete']) {
     const { context, page } = await open(browser, () => {
       const original = window.__TAURI_INTERNALS__.invoke;
+      let archivedFixtureApplied = false;
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
         if (command === 'memo_workspace_list') {
-          await original('memo_set_workspace_flag', { id: 1, flag: 'archived', value: true });
+          if (!archivedFixtureApplied) {
+            archivedFixtureApplied = true;
+            await original('memo_set_workspace_flag', { id: 1, flag: 'archived', value: true });
+          }
         }
         // Model an already-displayed search result whose note was archived elsewhere.
         if (command === 'global_search') return [{ source: 'memo', id: 1, title: 'Test Memo', text: 'Archived exact target', time: '' }];
@@ -325,11 +331,30 @@ async function staleWriteDoesNotNavigate(browser) {
     } finally { await context.close(); }
   }
 }
+async function staleDesktopSaveKeepsDraft(browser) {
+  const { context, page } = await open(browser);
+  try {
+    await nav(page, '备忘录');
+    await page.locator('.memo-list-item').filter({ hasText: 'Test Memo' }).click();
+    await page.locator('.memo-editor').fill('Desktop draft');
+    await page.evaluate(async () => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const memo = await invoke('memo_get', { id: 1 });
+      await invoke('memo_update', { memo: { ...memo, content: 'Saved by tray' } });
+    });
+    await page.locator('.memo-save').click();
+    await page.locator('.memo-save:not(:disabled)').waitFor();
+    const memo = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('memo_get', { id: 1 }));
+    assert.equal(memo.content, 'Saved by tray', 'a stale desktop save must not overwrite the newer note');
+    await page.locator('.memo-error', { hasText: '其他窗口' }).waitFor();
+    assert.equal(await page.locator('.memo-editor').inputValue(), 'Desktop draft');
+  } finally { await context.close(); }
+}
 (async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const failures = [];
-    for (const test of [metadata, workbenchPresentation, memoControlsTheme, navigation, batch, affectedBatchDraftFailure, staleAndEntries, archiveFirstVisit, archiveExactCrud, staleWriteDoesNotNavigate]) {
+    for (const test of [metadata, workbenchPresentation, memoControlsTheme, navigation, batch, affectedBatchDraftFailure, staleAndEntries, archiveFirstVisit, archiveExactCrud, staleWriteDoesNotNavigate, staleDesktopSaveKeepsDraft]) {
       if (process.env.WORKSPACE_TESTS && !process.env.WORKSPACE_TESTS.split(',').includes(test.name)) continue;
       try { await test(browser); } catch (error) { console.error(test.name, error); failures.push(test.name); }
     }

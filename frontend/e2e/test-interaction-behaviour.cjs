@@ -138,6 +138,121 @@ async function memoRestoreDraftProtectionChecks(browser) {
   }
 }
 
+// Main window: no entry/leave animation. It is fully opaque at all times and
+// the show/hide announcements must not toggle any transition class.
+async function mainWindowInstantChecks(browser) {
+  const { context, page } = await open(browser, '备忘录');
+  try {
+    const shell = () => page.evaluate(() => {
+      const el = document.querySelector('.app-shell');
+      return { classes: el.className, opacity: getComputedStyle(el).opacity, animation: getComputedStyle(el).animationName };
+    });
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.app-shell')).opacity === '1', null, { timeout: 5000 });
+    let state = await shell();
+    assert.ok(!/is-window-/.test(state.classes), `the shell must not carry transition classes (${state.classes})`);
+    assert.equal(state.animation, 'none', 'the shell must not animate in');
+
+    await page.evaluate(() => window.__MOCK_TAURI_EMIT__('main-window-hide'));
+    await page.waitForTimeout(120);
+    state = await shell();
+    assert.equal(state.opacity, '1', 'hiding announces the transition but must not fade the shell');
+
+    await page.evaluate(() => window.__MOCK_TAURI_EMIT__('main-window-show'));
+    await page.waitForTimeout(120);
+    state = await shell();
+    assert.equal(state.opacity, '1', 'showing must not fade the shell');
+    assert.equal(state.animation, 'none', 'showing must not animate the shell');
+  } finally {
+    await context.close();
+  }
+}
+
+// Sidebar: settings sits last (below Keys). Collapsing animates the width, but
+// the rows keep their left padding and gap for the whole transition, so the
+// icons never move - the old centred rows jumped at t=0 and then slid back,
+// which is the "bounce" that used to be visible.
+async function sidebarChecks(browser) {
+  const context = await browser.newContext({ viewport: { width: 1460, height: 960 } });
+  const page = await context.newPage();
+  try {
+    await page.addInitScript(MOCK_SCRIPT);
+    await page.goto(BASE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForLoadState('networkidle');
+    const labels = await page.locator('.sidebar-nav .sidebar-item .sidebar-label').allTextContents();
+    assert.equal(labels.at(-1), '设置', `settings must be the last sidebar entry (got ${labels.join(' / ')})`);
+    const keysIndex = labels.indexOf('密钥');
+    assert.ok(keysIndex >= 0 && keysIndex === labels.length - 2, 'settings must sit directly below Keys');
+
+    const transition = await page.locator('.sidebar').evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { property: style.transitionProperty, duration: style.transitionDuration };
+    });
+    assert.ok(/width/.test(transition.property) && /flex-basis/.test(transition.property),
+      `collapsing must animate the sidebar width (transition: ${transition.property})`);
+    assert.ok(transition.duration.split(',').some((value) => parseFloat(value) > 0),
+      `the width transition must have a duration (got ${transition.duration})`);
+
+    // Sample the sidebar width and the first icon's left edge right after the
+    // click and then every frame for the duration of the transition.
+    const samples = await page.evaluate(() => new Promise((resolve) => {
+      const sidebar = document.querySelector('.sidebar');
+      const icon = document.querySelector('.sidebar-nav .sidebar-item img');
+      const label = document.querySelector('.sidebar-nav .sidebar-item .sidebar-label');
+      const widthAt = () => sidebar.getBoundingClientRect().width;
+      const startWidth = widthAt();
+      const startIcon = icon.getBoundingClientRect().left;
+      const startLabel = label.getBoundingClientRect().width;
+      document.querySelector('.sidebar-toggle').click();
+      const out = [];
+      const started = performance.now();
+      const tick = () => {
+        const now = performance.now();
+        out.push({
+          t: now - started,
+          width: widthAt(),
+          icon: icon.getBoundingClientRect().left,
+          label: label.getBoundingClientRect().width,
+        });
+        if (now - started < 500) requestAnimationFrame(tick);
+        else resolve({ startWidth, startIcon, startLabel, out });
+      };
+      requestAnimationFrame(tick);
+    }));
+    const { startWidth, startIcon, out } = samples;
+    const collapsed = out.at(-1);
+    assert.ok(collapsed.width < 80, `sidebar did not collapse (width ${collapsed.width})`);
+    const mid = out.find((sample) => sample.width > 80 && sample.width < startWidth - 8);
+    assert.ok(mid, `the sidebar width snapped instead of animating (samples: ${out.slice(0, 12).map((s) => Math.round(s.width)).join(',')})`);
+    const moved = out.reduce((max, sample) => Math.max(max, Math.abs(sample.icon - startIcon)), 0);
+    assert.ok(moved <= 1, `the icon must not move while the sidebar collapses (moved ${moved.toFixed(2)}px)`);
+
+    // Expanding back must animate too, and land on the expanded geometry.
+    const expanded = await page.evaluate(() => new Promise((resolve) => {
+      const sidebar = document.querySelector('.sidebar');
+      const icon = document.querySelector('.sidebar-nav .sidebar-item img');
+      const startIcon = icon.getBoundingClientRect().left;
+      document.querySelector('.sidebar-toggle').click();
+      const out = [];
+      const started = performance.now();
+      const tick = () => {
+        const now = performance.now();
+        out.push({ width: sidebar.getBoundingClientRect().width, icon: icon.getBoundingClientRect().left });
+        if (now - started < 500) requestAnimationFrame(tick);
+        else resolve({ startIcon, out });
+      };
+      requestAnimationFrame(tick);
+    }));
+    assert.ok(expanded.out.at(-1).width > startWidth - 2, `sidebar did not expand (width ${expanded.out.at(-1).width})`);
+    assert.ok(expanded.out.some((sample) => sample.width > 80 && sample.width < startWidth - 8),
+      'expanding must animate the width too');
+    const movedBack = expanded.out.reduce((max, sample) => Math.max(max, Math.abs(sample.icon - expanded.startIcon)), 0);
+    assert.ok(movedBack <= 1, `the icon must not move while the sidebar expands (moved ${movedBack.toFixed(2)}px)`);
+    console.log('  sidebar order, animated collapse and anchored icons: ok');
+  } finally {
+    await context.close();
+  }
+}
+
 async function clipboardChecks(browser) {
   const { context, page } = await open(browser, '剪切板');
   try {
@@ -466,6 +581,8 @@ async function main() {
     await recognizeMemoChecks(browser);
     await recognizeQrChecks(browser);
     await clipboardChecks(browser);
+    await sidebarChecks(browser);
+    await mainWindowInstantChecks(browser);
     await keysChecks(browser);
     await speedTestChecks(browser);
     await memoChecks(browser);

@@ -328,9 +328,7 @@ pub fn destroyed(window: &tauri::Window) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(window.label());
     if restore == Some(true) {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.show();
-        }
+        crate::window_fx::show_main(app);
     }
 }
 

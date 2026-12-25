@@ -244,16 +244,17 @@ pub fn read_memo(memo_dir: &Path, id: i64) -> Result<Memo> {
     list_memos(memo_dir)?.into_iter().find(|memo| memo.id == id).ok_or(MemoError::NotFound(id))
 }
 
-pub fn create_memo(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
+pub fn create_memo(memo_dir: &Path, memo: Memo) -> Result<Memo> {
     let _guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     fs::create_dir_all(memo_dir)?;
     if list_memos(memo_dir)?.iter().any(|existing| existing.id == memo.id) {
         return Err(MemoError::Conflict(format!("memo {} already exists", memo.id)));
     }
-    let filename = sanitize_filename(&memo.title, memo.id);
-    memo.file = Some(filename.clone());
-    atomic_write_new(&safe_memo_path(memo_dir, &filename)?, &(build_frontmatter(&memo) + &memo.content))?;
-    Ok(memo)
+    let path = safe_memo_path(memo_dir, &sanitize_filename(&memo.title, memo.id))?;
+    let text = build_frontmatter(&memo) + &memo.content;
+    let saved = memo_from_text(&path, &text)?;
+    atomic_write_new(&path, &text)?;
+    Ok(saved)
 }
 
 pub fn update_memo(memo_dir: &Path, memo: Memo) -> Result<Memo> {
@@ -261,18 +262,34 @@ pub fn update_memo(memo_dir: &Path, memo: Memo) -> Result<Memo> {
     update_memo_unlocked(memo_dir, memo)
 }
 
-fn update_memo_unlocked(memo_dir: &Path, mut memo: Memo) -> Result<Memo> {
+/// Checks the complete saved snapshot under the same lock as the write. A
+/// timestamp alone cannot distinguish same-second saves or tag-only changes.
+pub fn update_memo_if_unchanged(memo_dir: &Path, memo: Memo, expected: &Memo) -> Result<Memo> {
+    let _guard = MEMO_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let existing = read_memo(memo_dir, memo.id)?;
+    if &existing != expected {
+        return Err(MemoError::Conflict(format!("memo {} changed since it was opened", memo.id)));
+    }
+    replace_memo(memo_dir, memo, existing)
+}
+
+fn update_memo_unlocked(memo_dir: &Path, memo: Memo) -> Result<Memo> {
+    let existing = read_memo(memo_dir, memo.id)?;
+    replace_memo(memo_dir, memo, existing)
+}
+
+fn replace_memo(memo_dir: &Path, memo: Memo, existing: Memo) -> Result<Memo> {
     let filename = existing.file.ok_or_else(|| MemoError::InvalidData("memo filename missing".into()))?;
     let path = safe_memo_path(memo_dir, &filename)?;
-    memo.file = Some(filename);
+    let text = build_frontmatter(&memo) + &memo.content;
+    let saved = memo_from_text(&path, &text)?;
     // Snapshot the previous content before it is overwritten: identical content
     // does not accumulate entries, so no-op saves stay free.
     if existing.content != memo.content {
         crate::revisions::snapshot_revision(memo_dir, memo.id, &existing.content, &memo.modified)?;
     }
-    atomic_write_replace(&path, &(build_frontmatter(&memo) + &memo.content))?;
-    Ok(memo)
+    atomic_write_replace(&path, &text)?;
+    Ok(saved)
 }
 
 pub fn delete_memo(memo_dir: &Path, id: i64) -> Result<()> {
@@ -297,8 +314,11 @@ pub fn delete_memo(memo_dir: &Path, id: i64) -> Result<()> {
 }
 
 fn memo_from_file(path: &Path) -> Result<Memo> {
-    let text = fs::read_to_string(path)?;
-    let (metadata, content) = parse_frontmatter(&text)?;
+    memo_from_text(path, &fs::read_to_string(path)?)
+}
+
+fn memo_from_text(path: &Path, text: &str) -> Result<Memo> {
+    let (metadata, content) = parse_frontmatter(text)?;
     let filename = path.file_name().and_then(|value| value.to_str()).ok_or_else(|| MemoError::InvalidData("non-UTF-8 filename".into()))?;
     let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("memo");
     let id = stem.rsplit_once('_').and_then(|(_, id)| id.parse().ok()).unwrap_or_else(|| {

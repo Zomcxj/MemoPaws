@@ -10,6 +10,10 @@
   border-radius: var(--radius-14);
   background: var(--bg-panel);
   box-sizing: border-box;
+  /* The width/flex-basis transition is the collapse animation. What used to
+     read as a "bounce" was the rows recentring at t=0 (justify-content/padding
+     jumped while the width was still animating); the rows below now keep their
+     left padding and gap, so the icons stay put and only the label clips. */
   transition: width 220ms cubic-bezier(0.4, 0, 0.2, 1), flex-basis 220ms cubic-bezier(0.4, 0, 0.2, 1);
   overflow: hidden;
 }
@@ -59,6 +63,20 @@
   padding: 0;
 }
 
+/* Collapsing keeps every icon in place: the row keeps its left padding and gap,
+   only the label width animates to 0. Centering the icon instead (justify-content /
+   padding changes) made it slide and then snap, which read as a bounce. */
+.sidebar.collapsed .sidebar-item {
+  justify-content: flex-start;
+  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-12);
+  gap: var(--space-10);
+}
+
+.sidebar.collapsed .sidebar-toggle {
+  justify-content: flex-start;
+  padding: var(--space-12) var(--space-8) var(--space-12) var(--space-12);
+}
+
 .sidebar-item {
   position: relative;
   display: flex;
@@ -86,12 +104,6 @@
   background: var(--bg-active);
   color: var(--accent);
   border-color: var(--accent);
-}
-
-.sidebar.collapsed .sidebar-item {
-  justify-content: center;
-  padding: var(--space-8) 0;
-  gap: 0;
 }
 
 .sidebar-label {

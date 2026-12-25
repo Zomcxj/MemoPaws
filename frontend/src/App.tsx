@@ -10,7 +10,7 @@ import { ClipboardPage } from "./pages/ClipboardPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 import GlobalSearch from "./components/GlobalSearch";
-import { type NoteNavigationRequest } from "./workspace";
+import { notifyWorkspaceChanged, type NoteNavigationRequest } from "./workspace";
 import "./App.css";
 
 type Page = "workbench" | "recognize" | "memo" | "keys" | "clipboard" | "settings";
@@ -48,6 +48,9 @@ export default function App() {
     return () => { active = false; };
   }, []);
 
+  // No open/close animation: the main window is shown and hidden as is. The
+  // backend still announces both transitions (window_fx.rs) right before it
+  // shows or hides the window.
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       void invoke("show_main_window_when_ready").catch(() => {});
@@ -110,6 +113,33 @@ export default function App() {
     });
     return () => {
       void unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    const unlistenNav = listen<{ page?: string | null; memoId?: number | null }>(
+      "tray-panel-navigate",
+      (event) => {
+        const { page, memoId } = event.payload ?? {};
+        if (typeof memoId === "number") {
+          requestNote(memoId, false);
+          return;
+        }
+        if (page === "memo") {
+          requestNote(undefined, false);
+          return;
+        }
+        if (page === "workbench" || page === "recognize" || page === "keys" || page === "clipboard" || page === "settings") {
+          navigateRef.current(page);
+        }
+      },
+    );
+    const unlistenWorkspace = listen("workspace-changed", () => {
+      notifyWorkspaceChanged();
+    });
+    return () => {
+      void unlistenNav.then((stop) => stop());
+      void unlistenWorkspace.then((stop) => stop());
     };
   }, []);
 
